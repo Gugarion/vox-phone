@@ -1,0 +1,53 @@
+# Unit tests and an unsigned iPhone build on every push. No Apple account needed.
+name: Build check
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BUNDLE_ID: com.example.voxlink
+  TEAM_ID: ""
+jobs:
+  tests:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use the newest Xcode on the runner
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Run the unit tests
+        run: |
+          xcodebuild -project VoxLink.xcodeproj -scheme VoxLinkTests \
+            -destination 'platform=macOS' test 2>&1 | tee "$RUNNER_TEMP/test.log" | tail -n 60
+          status=${PIPESTATUS[0]}
+          echo "---- failures ----"
+          grep -E "error: |' failed \(" "$RUNNER_TEMP/test.log" | sort -u | head -n 40 || true
+          exit $status
+
+  compile:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use the newest Xcode on the runner
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Compile for iPhone
+        run: |
+          xcodebuild -project VoxLink.xcodeproj -scheme VoxLink \
+            -destination 'generic/platform=iOS' -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -n 60
+          status=${PIPESTATUS[0]}
+          echo "---- errors and warnings ----"
+          grep -E "(^|: )(error|warning): " "$RUNNER_TEMP/build.log" | sort -u | head -n 60 || true
+          exit $status

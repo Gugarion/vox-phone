@@ -1,0 +1,10 @@
+*.xcodeproj/
+build/
+DerivedData/
+# Written by xcodegen
+VoxLink/Info.plist
+VoxLinkWidget/Info.plist
+*.p8
+*.env
+.DS_Store
+.superpowers/
