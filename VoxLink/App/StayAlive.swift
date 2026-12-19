@@ -66,19 +66,31 @@ final class StayAlive {
         log("keep-alive stopped")
     }
 
+    /// iOS refuses to start a ducking session from the background (OSStatus '!int', "cannot interrupt others"), so
+    /// the session always starts mixed with the game, and lowering the game is tried afterwards. If iOS refuses that,
+    /// the recording goes on at the game's normal volume.
     func beginRecording() throws {
         mode = .recording
-        try session.setCategory(.playAndRecord, mode: .default,
-                                options: sharing.union([.defaultToSpeaker, .allowBluetoothA2DP]))
+        let extra: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
+        try session.setCategory(.playAndRecord, mode: .default, options: extra.union(.mixWithOthers))
         try session.setActive(true)
+        if wantsDucking { tryDucking(.playAndRecord, extra: extra) }
     }
 
     func endRecording() { mode = .waiting; usePlayback(restoringOthers: true) }
     func beginAnswer() { mode = .answering; usePlayback() }
     func endAnswer() { mode = .waiting; usePlayback(restoringOthers: true) }
 
-    private var sharing: AVAudioSession.CategoryOptions {
-        mode == .waiting || !lowerOthers() ? .mixWithOthers : .duckOthers
+    private var wantsDucking: Bool { mode != .waiting && lowerOthers() }
+
+    private func tryDucking(_ category: AVAudioSession.Category, extra: AVAudioSession.CategoryOptions = []) {
+        do {
+            try session.setCategory(category, mode: .default, options: extra.union([.mixWithOthers, .duckOthers]))
+            try session.setActive(true)
+        } catch {
+            log("couldn't lower the game's sound: \(error.localizedDescription)")
+            try? session.setCategory(category, mode: .default, options: extra.union(.mixWithOthers))
+        }
     }
 
     /// Waiting and answering use playback, so Safari gets its normal sound back. On failure the old category stays.
@@ -94,11 +106,12 @@ final class StayAlive {
             }
         }
         do {
-            try session.setCategory(.playback, mode: .default, options: sharing)
+            try session.setCategory(.playback, mode: .default, options: .mixWithOthers)
             try session.setActive(true)
         } catch {
             log("audio error, playback category: \(error.localizedDescription)")
         }
+        if wantsDucking { tryDucking(.playback) }
         if restoringOthers, running { player?.play() }
     }
 
