@@ -73,22 +73,33 @@ final class StayAlive {
         try session.setActive(true)
     }
 
-    func endRecording() { mode = .waiting; usePlayback() }
+    func endRecording() { mode = .waiting; usePlayback(restoringOthers: true) }
     func beginAnswer() { mode = .answering; usePlayback() }
-    func endAnswer() { mode = .waiting; usePlayback() }
+    func endAnswer() { mode = .waiting; usePlayback(restoringOthers: true) }
 
     private var sharing: AVAudioSession.CategoryOptions {
         mode == .waiting || !lowerOthers() ? .mixWithOthers : .duckOthers
     }
 
     /// Waiting and answering use playback, so Safari gets its normal sound back. On failure the old category stays.
-    private func usePlayback() {
+    /// `restoringOthers`: other apps get their volume back only when a ducking session is deactivated, so the
+    /// loop pauses for a moment while the session goes off and on again.
+    private func usePlayback(restoringOthers: Bool = false) {
+        if restoringOthers {
+            player?.pause()
+            do {
+                try session.setActive(false, options: .notifyOthersOnDeactivation)
+            } catch {
+                log("audio error, deactivate to restore the game's sound: \(error.localizedDescription)")
+            }
+        }
         do {
             try session.setCategory(.playback, mode: .default, options: sharing)
             try session.setActive(true)
         } catch {
             log("audio error, playback category: \(error.localizedDescription)")
         }
+        if restoringOthers, running { player?.play() }
     }
 
     private func interruption(began: Bool) {

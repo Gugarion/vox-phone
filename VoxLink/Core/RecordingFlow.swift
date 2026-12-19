@@ -11,11 +11,19 @@ enum FlowAction: Equatable {
 }
 
 /// What each press or event does. An event that doesn't fit the phase does nothing, so a late
-/// "silence" after a second press, or a press while nothing is listening, can't start a second recording.
+/// "silence" after a second press can't start a second recording. A press that comes just after the
+/// recording ended by itself is taken as the same "stop" racing the silence, and ignored too.
 struct RecordingFlow {
-    private(set) var phase: FlowPhase = .idle
+    /// A press this soon after a recording ended by itself is ignored.
+    static let pressGrace: TimeInterval = 1
 
-    mutating func handle(_ event: FlowEvent) -> [FlowAction] {
+    private(set) var phase: FlowPhase = .idle
+    private var endedByItselfAt: Date?
+
+    mutating func handle(_ event: FlowEvent, at now: Date = Date()) -> [FlowAction] {
+        if case .press = event, let ended = endedByItselfAt, now.timeIntervalSince(ended) < Self.pressGrace {
+            return []
+        }
         switch (phase, event) {
         case (.idle, .press(micAllowed: true)):
             phase = .recording
@@ -23,11 +31,15 @@ struct RecordingFlow {
         case (.idle, .press(micAllowed: false)):
             return [.askToOpenApp]
 
-        case (.recording, .press), (.recording, .ended(.silence)), (.recording, .ended(.timeLimit)),
-             (.recording, .interrupted):
+        case (.recording, .ended(.silence)), (.recording, .ended(.timeLimit)):
+            endedByItselfAt = now
+            phase = .waiting
+            return [.keepAndSchedule]
+        case (.recording, .press), (.recording, .interrupted):
             phase = .waiting
             return [.keepAndSchedule]
         case (.recording, .ended(.nothingHeard)):
+            endedByItselfAt = now
             phase = .idle
             return [.discard, .showNothingHeard, .finish]
         case (.recording, .cancel):
@@ -37,6 +49,8 @@ struct RecordingFlow {
         case (.waiting, .press(micAllowed: true)):
             phase = .recording
             return [.dropPlaybacks, .startRecording]
+        case (.waiting, .press(micAllowed: false)):
+            return [.askToOpenApp]
         case (.waiting, .cancel), (.waiting, .allPlayed), (.waiting, .keepAliveExpired):
             phase = .idle
             return [.dropPlaybacks, .finish]

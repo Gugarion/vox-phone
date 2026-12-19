@@ -63,6 +63,37 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertEqual(f.phase, .waiting)
     }
 
+    func testPressWhileWaitingWithoutMic() {
+        check(.waiting, .press(micAllowed: false), [.askToOpenApp], .waiting)
+    }
+
+    /// He presses Stop just as the silence ended it: the press is the same "stop", not a new recording.
+    func testPressJustAfterSilenceIsIgnored() {
+        let t0 = Date()
+        var f = flow(in: .recording)
+        XCTAssertEqual(f.handle(.ended(.silence), at: t0), [.keepAndSchedule])
+        XCTAssertEqual(f.handle(.press(micAllowed: true), at: t0.addingTimeInterval(0.3)), [])
+        XCTAssertEqual(f.phase, .waiting)
+        XCTAssertEqual(f.handle(.press(micAllowed: true), at: t0.addingTimeInterval(1.5)),
+                       [.dropPlaybacks, .startRecording])
+        XCTAssertEqual(f.phase, .recording)
+    }
+
+    func testPressJustAfterNothingHeardIsIgnored() {
+        let t0 = Date()
+        var f = flow(in: .recording)
+        XCTAssertEqual(f.handle(.ended(.nothingHeard), at: t0), [.discard, .showNothingHeard, .finish])
+        XCTAssertEqual(f.handle(.press(micAllowed: true), at: t0.addingTimeInterval(0.3)), [])
+        XCTAssertEqual(f.phase, .idle)
+    }
+
+    func testPressRightAfterAPressStillCounts() {
+        let t0 = Date()
+        var f = RecordingFlow()
+        XCTAssertEqual(f.handle(.press(micAllowed: true), at: t0), [.startRecording])
+        XCTAssertEqual(f.handle(.press(micAllowed: true), at: t0.addingTimeInterval(0.3)), [.keepAndSchedule])
+    }
+
     func testUnlistedEventsDoNothing() {
         let all: [FlowEvent] = [
             .press(micAllowed: true), .press(micAllowed: false), .ended(.silence), .ended(.nothingHeard),
@@ -72,7 +103,7 @@ final class RecordingFlowTests: XCTestCase {
             .idle: [.press(micAllowed: true), .press(micAllowed: false)],
             .recording: [.press(micAllowed: true), .press(micAllowed: false), .ended(.silence),
                          .ended(.nothingHeard), .ended(.timeLimit), .cancel, .interrupted],
-            .waiting: [.press(micAllowed: true), .cancel, .allPlayed, .keepAliveExpired],
+            .waiting: [.press(micAllowed: true), .press(micAllowed: false), .cancel, .allPlayed, .keepAliveExpired],
         ]
         for phase in [FlowPhase.idle, .recording, .waiting] {
             for event in all where !listed[phase]!.contains(event) {

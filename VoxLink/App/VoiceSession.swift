@@ -13,6 +13,24 @@ private struct RecorderError: Error, LocalizedError {
     let errorDescription: String?
 }
 
+/// A little background time from iOS, ended once (by `end()` or when the time runs out).
+@MainActor
+private final class BackgroundGrace {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            Task { @MainActor in self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 /// Carries out what `RecordingFlow` decides: the recorder, the playbacks that stand in for answers, and the
 /// Live Activity. Everything worth knowing goes to the test log.
 @MainActor
@@ -34,6 +52,7 @@ final class VoiceSession: ObservableObject {
     private var loudest: Float = -160
     private var quietest: Float = 0
     private var recordingStarted = Date()
+    private var lastMeter = Date()
     /// Why the recording is ending, for the log.
     private var reason = ""
 
@@ -78,10 +97,12 @@ final class VoiceSession: ObservableObject {
     func press(screenshot data: Data?) async throws {
         let allowed = AVAudioApplication.shared.recordPermission == .granted
         note("press (microphone \(allowed ? "allowed" : "not allowed"), screenshot \(data == nil ? "no" : "yes"))")
-        // Only the press that starts a recording keeps its screenshot.
-        if allowed, flow.phase != .recording, let data { keepScreenshot(data) }
         reason = "second press"
-        try apply(flow.handle(.press(micAllowed: allowed)))
+        let actions = flow.handle(.press(micAllowed: allowed))
+        if actions.isEmpty { note("press ignored (\(phase == .recording ? "recording" : "just ended by itself"))") }
+        // Only the press that starts a recording keeps its screenshot.
+        if actions.contains(.startRecording), let data { keepScreenshot(data) }
+        try apply(actions)
     }
 
     func cancel() {
@@ -173,19 +194,32 @@ final class VoiceSession: ObservableObject {
         loudest = -160
         quietest = 0
         recordingStarted = Date()
-        meterTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+        lastMeter = recordingStarted
+        // Common mode, so metering goes on while the log on screen is scrolled.
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
             Task { @MainActor in VoiceSession.shared.meter() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        meterTimer = timer
         note("recording started (speech level \(Int(speechLevel)) dB)")
     }
 
     private func meter() {
-        guard let recorder, recorder.isRecording else { return }
+        guard let recorder else { return }
+        guard recorder.isRecording else {
+            // Stopped by something else (iOS reset its audio): keep what was said rather than wait forever.
+            handle(.interrupted, reason: "recorder stopped")
+            return
+        }
         recorder.updateMeters()
         let level = recorder.averagePower(forChannel: 0)
         loudest = max(loudest, level)
         quietest = min(quietest, level)
-        guard let end = detector.add(level: level, seconds: 0.1) else { return }
+        // The real time since the last tick, so slow ticks don't stretch the 2.5 s and 120 s limits.
+        let now = Date()
+        let elapsed = min(max(now.timeIntervalSince(lastMeter), 0), 1)
+        lastMeter = now
+        guard let end = detector.add(level: level, seconds: elapsed) else { return }
         let why: String
         switch end {
         case .silence: why = "silence"
@@ -301,14 +335,21 @@ final class VoiceSession: ObservableObject {
     private func endActivity() {
         guard let a = activity else { return }
         activity = nil
-        if let finalState {
-            // "Nothing heard" stays on screen for a moment.
-            let content = ActivityContent(state: finalState, staleDate: nil)
-            Task { await a.end(content, dismissalPolicy: .after(Date().addingTimeInterval(5))) }
-        } else {
-            Task { await a.end(nil, dismissalPolicy: .immediate) }
-        }
+        // The keep-alive stops right after this, so ask for a little time or iOS may suspend the app
+        // before the end reaches the Lock Screen.
+        let grace = BackgroundGrace(name: "end live activity")
+        let final = finalState
         finalState = nil
+        Task { @MainActor in
+            if let final {
+                // "Nothing heard" stays on screen for a moment.
+                await a.end(ActivityContent(state: final, staleDate: nil),
+                            dismissalPolicy: .after(Date().addingTimeInterval(5)))
+            } else {
+                await a.end(nil, dismissalPolicy: .immediate)
+            }
+            grace.end()
+        }
     }
 
     // MARK: Screenshot, PC check, log

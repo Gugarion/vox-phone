@@ -59,6 +59,7 @@ targets:
         NSSupportsLiveActivities: true
         ITSAppUsesNonExemptEncryption: false
         NSMicrophoneUsageDescription: Vox Link records what you say and sends it to your own PC.
+        NSLocalNetworkUsageDescription: Vox Link talks to your own PC.
   # The Live Activity: Dynamic Island and Lock Screen.
   VoxLinkWidget:
     type: app-extension
