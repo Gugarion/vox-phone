@@ -18,8 +18,9 @@ private final class BackgroundGrace {
     private var id: UIBackgroundTaskIdentifier = .invalid
 
     init(name: String) {
+        // iOS calls this on the main thread and wants the task ended before it returns.
         id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            Task { @MainActor in self?.end() }
+            MainActor.assumeIsolated { self?.end() }
         }
     }
 
@@ -27,6 +28,23 @@ private final class BackgroundGrace {
         guard id != .invalid else { return }
         UIApplication.shared.endBackgroundTask(id)
         id = .invalid
+    }
+}
+
+/// Tells the session when an answer finished playing (or failed to decode midway).
+private final class AnswerPlayerDelegate: NSObject, AVAudioPlayerDelegate {
+    private let done: @MainActor (Bool) -> Void
+
+    init(done: @escaping @MainActor (Bool) -> Void) { self.done = done }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let done = done
+        Task { @MainActor in done(flag) }
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        let done = done
+        Task { @MainActor in done(false) }
     }
 }
 
@@ -75,7 +93,8 @@ final class VoiceSession: ObservableObject {
     private var answerPlayer: AVAudioPlayer?
     /// The answer being fetched or played now.
     private var playing: Int?
-    private var answerEnd: Task<Void, Never>?
+    /// The player keeps only a weak reference to its delegate.
+    private var answerDelegate: AnswerPlayerDelegate?
 
     private let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     private var recordingURL: URL { documents.appendingPathComponent("recording.wav") }
@@ -93,7 +112,13 @@ final class VoiceSession: ObservableObject {
         if let data = try? Data(contentsOf: screenshotURL) { screenshot = UIImage(data: data) }
         stayAlive.log = { [weak self] in self?.note($0) }
         stayAlive.lowerOthers = { UserDefaults.standard.object(forKey: VoiceSession.lowerGameSoundKey) as? Bool ?? true }
-        stayAlive.onInterruption = { [weak self] in self?.handle(.interrupted, reason: "interruption") }
+        stayAlive.onInterruption = { [weak self] in
+            guard let self else { return }
+            if self.phase == .waiting { self.answerCutOff() }
+            self.handle(.interrupted, reason: "interruption")
+        }
+        stayAlive.onInterruptionEnded = { [weak self] in self?.interruptionEnded() }
+        sweepFinished()
         store.log = { [weak self] in self?.note($0) }
         VoiceHooks.cancel = { [weak self] in self?.cancel() }
         // An activity left over from before the app was stopped would never end otherwise.
@@ -314,6 +339,14 @@ final class VoiceSession: ObservableObject {
         }
     }
 
+    /// Recordings set aside for an upload that never reached the outbox (the app stopped in between).
+    private func sweepFinished() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.lastPathComponent.hasPrefix("finished-") {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     /// `recording` is the finished WAV, already moved off the recorder's path so a quick next press can't overwrite it.
     /// A newer press doesn't stop this one going up; only the following and the Live Activity belong to the newest.
     private func upload(recording: URL, shots: [Data], turn mine: Int) async {
@@ -324,6 +357,7 @@ final class VoiceSession: ObservableObject {
                                      to: target ?? PhoneSession(id: "", name: ""))
         } catch {
             note("outbox: couldn't keep the recording: \(error.localizedDescription)")
+            try? FileManager.default.removeItem(at: recording)
             guard turn == mine else { return }
             failureReason = "Couldn't keep it"
             handle(.uploadFailed, reason: "outbox")
@@ -350,7 +384,11 @@ final class VoiceSession: ObservableObject {
     private var pendingResend: String?
 
     private func beginResend() {
-        guard let id = pendingResend else { return }
+        guard let id = pendingResend else {
+            // The flow is already waiting; without this it would wait for nothing.
+            handle(.uploadFailed, reason: "nothing to send")
+            return
+        }
         pendingResend = nil
         turn += 1
         let mine = turn
@@ -462,7 +500,14 @@ final class VoiceSession: ObservableObject {
         let mine = turn
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let result = await self.store.answerAudio(messageID: id, n: n)
+            var result = await self.store.answerAudio(messageID: id, n: n)
+            // A brief drop or a busy voice worker gets one more try.
+            if case .failure(let e) = result, e.worthOneMoreTry {
+                guard self.turn == mine, self.playing == n else { return }
+                try? await Task.sleep(for: .seconds(3))
+                guard self.turn == mine, self.playing == n else { return }
+                result = await self.store.answerAudio(messageID: id, n: n)
+            }
             guard self.turn == mine, self.playing == n, self.queue?.messageID == id else { return }
             switch result {
             case .success(let data):
@@ -478,26 +523,53 @@ final class VoiceSession: ObservableObject {
         do {
             let p = try AVAudioPlayer(data: data)
             stayAlive.beginAnswer()
-            updateActivity(.answering)
-            p.prepareToPlay()
-            p.play()
-            answerPlayer = p
-            note(String(format: "answer %d playing, %.1f s", n, p.duration))
-            let length = p.duration
-            answerEnd = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(length + 0.3))
-                guard !Task.isCancelled else { return }
-                self?.answerEnded(n, messageID: messageID, heard: true)
+            // The player says when it is done; a call pausing it is handled by `answerCutOff`.
+            let delegate = AnswerPlayerDelegate { [weak self, weak p] finished in
+                guard let self, let p, self.answerPlayer === p else { return }
+                self.answerEnded(n, messageID: messageID, heard: finished)
             }
+            p.delegate = delegate
+            answerDelegate = delegate
+            p.prepareToPlay()
+            answerPlayer = p
+            guard p.play() else {
+                note("answer \(n) wouldn't start")
+                answerEnded(n, messageID: messageID, heard: false)
+                return
+            }
+            updateActivity(.answering)
+            note(String(format: "answer %d playing, %.1f s", n, p.duration))
         } catch {
             note("answer \(n) unplayable: \(error.localizedDescription)")
             answerEnded(n, messageID: messageID, heard: false)
         }
     }
 
+    /// A call began while an answer played: iOS paused it. The answer goes back to the front of the queue, unheard,
+    /// and plays again from the start when the call ends.
+    private func answerCutOff() {
+        guard let n = playing, var q = queue else { return }
+        note("answer \(n) cut off by an interruption")
+        answerPlayer?.stop()
+        answerPlayer = nil
+        answerDelegate = nil
+        stayAlive.endAnswer()
+        playing = nil
+        q.putBack(n)
+        queue = q
+        updateActivity(.thinking)
+    }
+
+    /// The call ended: what was waiting plays now.
+    private func interruptionEnded() {
+        guard phase == .waiting, playing == nil, let q = queue, !q.waiting.isEmpty else { return }
+        playNext()
+    }
+
     private func answerEnded(_ n: Int, messageID: String, heard: Bool) {
         guard playing == n else { return }
         playing = nil
+        answerDelegate = nil
         if answerPlayer != nil {
             answerPlayer = nil
             stayAlive.endAnswer()
@@ -516,8 +588,7 @@ final class VoiceSession: ObservableObject {
         following = nil
         timers.forEach { $0.cancel() }
         timers = []
-        answerEnd?.cancel()
-        answerEnd = nil
+        answerDelegate = nil
         if answerPlayer != nil {
             answerPlayer?.stop()
             answerPlayer = nil

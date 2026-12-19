@@ -247,6 +247,24 @@ final class PhoneTests: XCTestCase {
         XCTAssertEqual(PhoneMessage.failureLabel(q.failure), "Didn't catch that")
     }
 
+    func testACutOffAnswerPlaysAgainFirst() {
+        var q = AnswerQueue(messageID: "m1")
+        _ = q.update(message("delivered", answers: [1, 2]))
+        XCTAssertEqual(q.next(), 1)
+        q.putBack(1)
+        q.putBack(1)
+        XCTAssertEqual(q.waiting, [1, 2])
+        _ = q.update(message("delivered", answers: [1, 2, 3]))
+        XCTAssertEqual(q.waiting, [1, 2, 3])
+    }
+
+    func testPassingProblemsGetOneMoreTry() {
+        XCTAssertTrue(PhoneError.unreachable("x").worthOneMoreTry)
+        XCTAssertTrue(PhoneError.speechFailed.worthOneMoreTry)
+        XCTAssertFalse(PhoneError.voiceOff.worthOneMoreTry)
+        XCTAssertFalse(PhoneError.notFound.worthOneMoreTry)
+    }
+
     func testOtherMessagesAreIgnored() {
         var q = AnswerQueue(messageID: "other")
         XCTAssertFalse(q.update(message("answered", answers: [1])))

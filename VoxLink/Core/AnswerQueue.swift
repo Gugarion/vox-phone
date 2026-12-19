@@ -32,6 +32,11 @@ struct AnswerQueue {
         waiting.isEmpty ? nil : waiting.removeFirst()
     }
 
+    /// An answer cut off (by a call) goes back to the front, to play again when the call ends.
+    mutating func putBack(_ n: Int) {
+        if !waiting.contains(n) { waiting.insert(n, at: 0) }
+    }
+
     /// Settled and nothing left to play. (The caller also waits for the answer playing now.)
     var isDone: Bool { settled && waiting.isEmpty }
 }

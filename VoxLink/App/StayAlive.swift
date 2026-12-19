@@ -10,6 +10,8 @@ final class StayAlive {
 
     /// Called when an interruption (a phone call) begins.
     var onInterruption: () -> Void = {}
+    /// Called when it ended, after the keep-alive has resumed.
+    var onInterruptionEnded: () -> Void = {}
     /// The switch "Lower the game's sound".
     var lowerOthers: () -> Bool = { true }
     var log: (String) -> Void = { _ in }
@@ -124,6 +126,7 @@ final class StayAlive {
             guard running else { return }
             do { try session.setActive(true) } catch { log("audio error, reactivate: \(error.localizedDescription)") }
             player?.play()
+            onInterruptionEnded()
         }
     }
 

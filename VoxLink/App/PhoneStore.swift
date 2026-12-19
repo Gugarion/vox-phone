@@ -122,8 +122,30 @@ final class PhoneStore: ObservableObject {
         let changed = conversations[sessionID] != c
         conversations[sessionID] = c
         guard changed else { return }
-        for message in c.messages { dropFilesIfDone(message) }
+        for message in c.messages { settleOutbox(message) }
         onConversation.forEach { $0(c) }
+    }
+
+    /// Looks up every recording that went up but hasn't been seen settled: once per session, without holding.
+    /// Run at launch and when the app comes to the front, so files don't stay on the phone when no question was
+    /// being followed (a newer press, a keep-alive that ran out, the app stopped).
+    func tidyOutbox() async {
+        let now = Date()
+        for item in outbox where item.isForgotten(message: nil, checked: false, now: now) { remove(item.messageID) }
+        let sessionIDs = Set(outbox.filter { $0.status == .sent && !$0.sessionID.isEmpty }.map(\.sessionID))
+        for sessionID in sessionIDs {
+            let result = await readConversation(sessionID)
+            let conversation: Conversation?
+            switch result {
+            case .success(let c): conversation = c
+            case .failure(.notFound): conversation = nil
+            case .failure: continue
+            }
+            for item in outbox where item.sessionID == sessionID && item.status == .sent {
+                let message = conversation?.message(item.messageID)
+                if item.isForgotten(message: message, checked: true, now: now) { remove(item.messageID) }
+            }
+        }
     }
 
     // MARK: Answers
@@ -164,7 +186,7 @@ final class PhoneStore: ObservableObject {
 
     /// Sends (or sends again) a recording from the outbox, with its own message ID.
     func send(_ messageID: String) async -> Result<PhoneMessage, PhoneError> {
-        guard var item = outbox.first(where: { $0.messageID == messageID }) else { return .failure(.notFound) }
+        guard let item = outbox.first(where: { $0.messageID == messageID }) else { return .failure(.notFound) }
         guard let api else { return .failure(.unauthorized) }
         let dir = folder.appendingPathComponent(messageID, isDirectory: true)
         guard let audio = try? Data(contentsOf: dir.appendingPathComponent("audio.wav")) else {
@@ -178,15 +200,18 @@ final class PhoneStore: ObservableObject {
         let request = api.uploadRequest(messageID: messageID, sessionID: item.sessionID, followName: item.followName,
                                         audio: audio, screenshots: shots)
         let result = await call(request, as: PhoneMessage.self)
-        item.record(result)
-        update(item)
+        // Taken again after the wait: a retarget or delete made during the upload stands.
+        guard var current = outbox.first(where: { $0.messageID == messageID }) else { return result }
+        current.record(result)
+        update(current)
+        if current.status == .refused { dropRecording(messageID) }
         if case .success(let message) = result {
             // The router followed a relaunched session by its name: the pick follows too.
             if message.sessionID != original, selectedID == original {
                 select(sessions.first { $0.id == message.sessionID }
                     ?? PhoneSession(id: message.sessionID, name: item.sessionName, named: item.followName != nil))
             }
-            dropFilesIfDone(message)
+            settleOutbox(message)
         }
         return result
     }
@@ -209,10 +234,23 @@ final class PhoneStore: ObservableObject {
     /// The user gave up on it.
     func discard(_ messageID: String) { remove(messageID) }
 
-    private func dropFilesIfDone(_ message: PhoneMessage) {
-        guard outbox.contains(where: { $0.messageID == message.messageID }),
-              !PendingMessage.filesStillNeeded(for: message) else { return }
-        remove(message.messageID)
+    /// The PC's copy of a message from the outbox: its files go once they can't be needed again, and one that failed
+    /// before it reached a session turns into Send again.
+    private func settleOutbox(_ message: PhoneMessage) {
+        guard var item = outbox.first(where: { $0.messageID == message.messageID }) else { return }
+        if !PendingMessage.filesStillNeeded(for: message) {
+            remove(message.messageID)
+        } else if item.note(message) {
+            update(item)
+            log("outbox: \(message.messageID.prefix(8)) can go again (\(message.failure ?? "failed"))")
+        }
+    }
+
+    /// The PC refused it for good: the voice and screenshots go now; the entry stays so the user sees why.
+    private func dropRecording(_ messageID: String) {
+        let dir = folder.appendingPathComponent(messageID, isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.lastPathComponent != "item.json" { try? FileManager.default.removeItem(at: file) }
     }
 
     private func update(_ item: PendingMessage) {

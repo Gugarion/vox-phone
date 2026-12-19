@@ -77,6 +77,56 @@ final class OutboxTests: XCTestCase {
         XCTAssertFalse(PendingMessage.filesStillNeeded(for: late))
     }
 
+    func testALaterFailureOffersSendAgain() {
+        var item = PendingMessage(messageID: "m1", session: valheim, screenshots: 0)
+        item.record(.success(reply(#"{"message_id": "m1", "session_id": "s-1", "state": "received"}"#)))
+        XCTAssertFalse(item.note(reply(#"{"message_id": "m1", "state": "received"}"#)))
+        XCTAssertTrue(item.note(reply(#"{"message_id": "m1", "state": "failed", "failure": "recognition_failed"}"#)))
+        XCTAssertEqual(item.status, .sendAgain)
+        XCTAssertEqual(item.lastError, "Didn't catch that")
+        XCTAssertEqual(item.messageID, "m1")
+
+        var closed = PendingMessage(messageID: "m2", session: valheim, screenshots: 0)
+        closed.record(.success(reply(#"{"message_id": "m2", "state": "received"}"#)))
+        XCTAssertTrue(closed.note(reply(#"{"message_id": "m2", "state": "failed", "failure": "session_closed"}"#)))
+        XCTAssertEqual(closed.status, .chooseSession)
+    }
+
+    func testALaterFailureAfterDeliveryChangesNothing() {
+        var item = PendingMessage(messageID: "m1", session: valheim, screenshots: 0)
+        item.record(.success(reply(#"{"message_id": "m1", "state": "received"}"#)))
+        XCTAssertFalse(item.note(reply(#"{"message_id": "m1", "state": "failed", "failure": "api_error", "delivered_at": "t"}"#)))
+        XCTAssertEqual(item.status, .sent)
+    }
+
+    func testAKeyProblemCanGoAgainAfterPairing() {
+        var item = PendingMessage(messageID: "m1", session: valheim, screenshots: 0)
+        item.record(.failure(.unauthorized))
+        XCTAssertEqual(item.status, .sendAgain)
+        item.record(.failure(.tooLarge))
+        XCTAssertEqual(item.status, .refused)
+    }
+
+    func testOldOrLostRecordingsAreForgotten() {
+        let t0 = Date()
+        var item = PendingMessage(messageID: "m1", session: valheim, screenshots: 0, at: t0)
+        let hour: TimeInterval = 3600
+        // Never sent: kept up to the router's 14 days.
+        item.record(.failure(.unreachable("x")))
+        XCTAssertFalse(item.isForgotten(message: nil, checked: true, now: t0 + 13 * 24 * hour))
+        XCTAssertTrue(item.isForgotten(message: nil, checked: false, now: t0 + 15 * 24 * hour))
+        // Sent, then missing from its conversation: gone after a day, and only once a read said so.
+        item.record(.success(reply(#"{"message_id": "m1", "state": "received"}"#)))
+        XCTAssertFalse(item.isForgotten(message: nil, checked: true, now: t0 + 2 * hour))
+        XCTAssertFalse(item.isForgotten(message: nil, checked: false, now: t0 + 30 * hour))
+        XCTAssertTrue(item.isForgotten(message: nil, checked: true, now: t0 + 30 * hour))
+        // Present on the PC: the PC's state decides.
+        XCTAssertFalse(item.isForgotten(message: reply(#"{"message_id": "m1", "state": "received"}"#),
+                                        checked: true, now: t0 + 30 * hour))
+        XCTAssertTrue(item.isForgotten(message: reply(#"{"message_id": "m1", "state": "answered", "delivered_at": "t"}"#),
+                                       checked: true, now: t0 + hour))
+    }
+
     func testItSurvivesARelaunch() throws {
         var item = PendingMessage(messageID: "m1", session: valheim, screenshots: 1)
         item.record(.failure(.voiceOff))

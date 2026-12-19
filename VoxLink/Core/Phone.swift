@@ -189,6 +189,14 @@ enum PhoneError: Error, Equatable, LocalizedError {
         }
     }
 
+    /// A passing problem: a fetch that hit it is worth one more try a moment later.
+    var worthOneMoreTry: Bool {
+        switch self {
+        case .unreachable, .speechFailed, .server: return true
+        default: return false
+        }
+    }
+
     /// A short reason, for the Dynamic Island.
     var short: String {
         switch self {

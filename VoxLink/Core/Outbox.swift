@@ -54,8 +54,11 @@ struct PendingMessage: Codable, Equatable {
             lastError = error.localizedDescription
             if error == .sessionClosed {
                 status = .chooseSession
+            } else if error.offersSendAgain || error == .unauthorized || error == .forbidden {
+                // A key problem is fixed by pairing again; the recording is still good.
+                status = .sendAgain
             } else {
-                status = error.offersSendAgain ? .sendAgain : .refused
+                status = .refused
             }
         }
     }
@@ -66,6 +69,29 @@ struct PendingMessage: Codable, Equatable {
         sessionName = session.name
         followName = session.named ? session.name : nil
         status = .ready
+    }
+
+    /// What a later read says about a message that went up: one that failed before it reached a session can be
+    /// sent again. Returns true when the item changed.
+    mutating func note(_ message: PhoneMessage) -> Bool {
+        guard status == .sent, message.messageID == messageID, Self.canResend(message) else { return false }
+        status = message.failure == "session_closed" ? .chooseSession : .sendAgain
+        lastError = PhoneMessage.failureLabel(message.failure)
+        return true
+    }
+
+    /// The router keeps messages 14 days; a recording older than that can't be sent or followed any more.
+    static let keepAtMost: TimeInterval = 14 * 24 * 3600
+    /// A message that went up but isn't in its conversation after this long is gone on the PC (a reset, a purge).
+    static let missingAfter: TimeInterval = 24 * 3600
+
+    /// Whether to drop the item. `message` is the PC's copy, or nil when a fresh read of its session didn't have it
+    /// (or the session is gone); `checked` says such a read happened.
+    func isForgotten(message: PhoneMessage?, checked: Bool, now: Date = Date()) -> Bool {
+        let age = now.timeIntervalSince(createdAt)
+        if age > Self.keepAtMost { return true }
+        if let message { return !Self.filesStillNeeded(for: message) }
+        return checked && status == .sent && age > Self.missingAfter
     }
 
     /// Whether the phone still needs the files, given what the PC now says about the message.
