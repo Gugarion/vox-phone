@@ -175,6 +175,10 @@ final class VoiceSession: ObservableObject {
             content: ActivityContent(state: .init(phase: .recording, since: Date()), staleDate: nil),
             pushType: nil)
 
+        // A press while waiting finds the playback session active with the keep-alive loop running; iOS then refuses to
+        // switch it to recording from the background ('!int'). A press from rest works, so the session is first put back
+        // to rest the same way.
+        stayAlive.stop()
         try stayAlive.beginRecording()
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
