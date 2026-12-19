@@ -51,9 +51,9 @@ struct Pairing: Equatable {
     }
 }
 
-/// Times as the user reads them: Phoenix time (UTC-7 all year).
-enum PhoenixTime {
-    private static let zone = TimeZone(identifier: "America/Phoenix") ?? TimeZone(secondsFromGMT: -7 * 3600)!
+/// Times in the phone's own time zone (tests pass a fixed one).
+enum LocalTime {
+    static var zone = TimeZone.current
 
     static func date(_ iso: String) -> Date? {
         let f = ISO8601DateFormatter()
@@ -63,7 +63,7 @@ enum PhoenixTime {
         return f.date(from: iso)
     }
 
-    /// "3:44 PM", or "Dec 17, 3:44 PM" when it isn't the same Phoenix day as `now`.
+    /// "3:44 PM", or "Dec 17, 3:44 PM" when it isn't the same local day as `now`.
     static func clock(_ iso: String, now: Date = Date()) -> String? {
         guard let d = date(iso) else { return nil }
         var cal = Calendar(identifier: .gregorian)

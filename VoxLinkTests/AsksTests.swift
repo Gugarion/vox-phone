@@ -112,14 +112,17 @@ final class AsksTests: XCTestCase {
         XCTAssertEqual(Pairing.parse("https://pc.ts.net:8445/#k=abc&d=Phone!").failure, .badDevice)
     }
 
-    func testPhoenixTimes() {
-        let now = PhoenixTime.date("2026-12-18T23:00:00Z")!
-        XCTAssertEqual(PhoenixTime.clock("2026-12-18T22:44:00Z", now: now), "3:44 PM")
-        XCTAssertEqual(PhoenixTime.clock("2026-12-17T22:44:00.5Z", now: now), "Dec 17, 3:44 PM")
-        XCTAssertEqual(PhoenixTime.age("2026-12-18T22:59:30Z", now: now), "just now")
-        XCTAssertEqual(PhoenixTime.age("2026-12-18T22:44:00Z", now: now), "16 min")
-        XCTAssertEqual(PhoenixTime.age("2026-12-16T22:00:00Z", now: now), "2 days")
-        XCTAssertNil(PhoenixTime.clock("yesterday", now: now))
+    func testLocalTimes() {
+        let saved = LocalTime.zone
+        LocalTime.zone = TimeZone(secondsFromGMT: -7 * 3600)!
+        defer { LocalTime.zone = saved }
+        let now = LocalTime.date("2026-12-18T23:00:00Z")!
+        XCTAssertEqual(LocalTime.clock("2026-12-18T22:44:00Z", now: now), "3:44 PM")
+        XCTAssertEqual(LocalTime.clock("2026-12-17T22:44:00.5Z", now: now), "Dec 17, 3:44 PM")
+        XCTAssertEqual(LocalTime.age("2026-12-18T22:59:30Z", now: now), "just now")
+        XCTAssertEqual(LocalTime.age("2026-12-18T22:44:00Z", now: now), "16 min")
+        XCTAssertEqual(LocalTime.age("2026-12-16T22:00:00Z", now: now), "2 days")
+        XCTAssertNil(LocalTime.clock("yesterday", now: now))
     }
 }
 

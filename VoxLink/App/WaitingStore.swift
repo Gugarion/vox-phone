@@ -22,13 +22,18 @@ enum PairingKeychain {
         return Pairing(base: base, key: key, device: device)
     }
 
+    /// Replaces the stored pairing; if the Keychain refuses, the old one stays as it was.
     @discardableResult
     static func save(_ p: Pairing) -> Bool {
-        clear()
-        let add: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                  kSecAttrAccount as String: account, kSecValueData as String: Data(p.key.utf8),
-                                  kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-        guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { return false }
+        let match: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecAttrAccount as String: account]
+        let change: [String: Any] = [kSecValueData as String: Data(p.key.utf8),
+                                     kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
+        var status = SecItemUpdate(match as CFDictionary, change as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(match.merging(change) { $1 } as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { return false }
         UserDefaults.standard.set(p.base.absoluteString, forKey: baseKey)
         UserDefaults.standard.set(p.device, forKey: deviceKey)
         return true
@@ -57,10 +62,15 @@ final class WaitingStore: ObservableObject {
     /// Card ids with a call under way, so their buttons wait.
     @Published private(set) var busy: Set<String> = []
 
+    private var reads = 0
+    /// No disk cache: questions and answers stay off the phone's storage.
+    private let session = URLSession(configuration: .ephemeral)
+
     private var api: AskAPI? { pairing.map { AskAPI(base: $0.base, key: $0.key, device: $0.device) } }
 
     func pair(_ p: Pairing) -> Bool {
         guard PairingKeychain.save(p) else { return false }
+        reads += 1  // a read still under way for the old PC is ignored
         pairing = p
         waiting = []
         recent = []
@@ -70,6 +80,7 @@ final class WaitingStore: ObservableObject {
 
     func unpair() {
         PairingKeychain.clear()
+        reads += 1
         pairing = nil
         waiting = []
         recent = []
@@ -86,7 +97,13 @@ final class WaitingStore: ObservableObject {
 
     func refresh() async {
         guard let api else { return }
-        switch await send(api.cardsRequest(), as: CardsResponse.self) {
+        // The 5 s loop, pull-to-refresh and the read after each action can overlap: only the newest read counts,
+        // so an older list can't bring back a card that was just answered.
+        reads += 1
+        let mine = reads
+        let result = await send(api.cardsRequest(), as: CardsResponse.self)
+        guard mine == reads, pairing != nil else { return }
+        switch result {
         case .success(let cards):
             waiting = cards.shownWaiting
             recent = cards.recent
@@ -138,7 +155,7 @@ final class WaitingStore: ObservableObject {
 
     private func send<T: Decodable>(_ request: URLRequest, as: T.Type) async -> Result<T, AskError> {
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await session.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1
             return AskAPI.decode(T.self, status: status, data: data)
         } catch {

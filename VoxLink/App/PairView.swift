@@ -1,7 +1,8 @@
+import AVFoundation
 import SwiftUI
 import VisionKit
 
-/// Pairing: scan the QR code from `vox-key.ps1 -Name phone -Scope device -Qr` on the PC, or paste its link.
+/// Pairing: scan the QR code from `vox-key.ps1 -Name phone-app -Scope device -Qr` on the PC, or paste its link.
 /// Scanning here keeps the key out of Safari's history.
 struct PairView: View {
     @EnvironmentObject private var store: WaitingStore
@@ -16,10 +17,19 @@ struct PairView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("On the PC run vox-key.ps1 -Name phone -Scope device -Qr, then scan the code it shows.")
+                    Text("On the PC run vox-key.ps1 -Name phone-app -Scope device -Qr, then scan the code it shows.")
                         .font(.callout)
                     if DataScannerViewController.isSupported {
-                        Button { scanning = true } label: { Label("Scan the QR code", systemImage: "qrcode.viewfinder") }
+                        Button {
+                            // isAvailable is false when the camera isn't allowed: say so instead of a black sheet.
+                            Task {
+                                if await AVCaptureDevice.requestAccess(for: .video), DataScannerViewController.isAvailable {
+                                    scanning = true
+                                } else {
+                                    message = "Allow the camera for Vox Link in Settings, or paste the link."
+                                }
+                            }
+                        } label: { Label("Scan the QR code", systemImage: "qrcode.viewfinder") }
                     }
                 }
                 Section("Or paste the link") {

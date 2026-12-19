@@ -98,6 +98,11 @@ final class VoiceSession: ObservableObject {
         let allowed = AVAudioApplication.shared.recordPermission == .granted
         note("press (microphone \(allowed ? "allowed" : "not allowed"), screenshot \(data == nil ? "no" : "yes"))")
         reason = "second press"
+        // Talk wins over an answer being spoken on the Waiting screen: the two share the audio session.
+        if Dictation.shared.isActive {
+            note("press: spoken answer cancelled")
+            Dictation.shared.cancel()
+        }
         let actions = flow.handle(.press(micAllowed: allowed))
         if actions.isEmpty { note("press ignored (\(phase == .recording ? "recording" : "just ended by itself"))") }
         // Only the press that starts a recording keeps its screenshot.

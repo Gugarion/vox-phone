@@ -76,7 +76,7 @@ private struct CardHeader: View {
             HStack {
                 Text(title).font(.headline)
                 Spacer()
-                if let age = PhoenixTime.age(createdAt) { Text(age).font(.caption).foregroundStyle(.secondary) }
+                if let age = LocalTime.age(createdAt) { Text(age).font(.caption).foregroundStyle(.secondary) }
             }
             Text(detail).font(.caption).foregroundStyle(.secondary)
         }
@@ -87,7 +87,8 @@ private struct AskCardView: View {
     let ask: Ask
     @EnvironmentObject private var store: WaitingStore
     @AppStorage(WaitingView.sendSpokenNowKey) private var sendSpokenNow = false
-    @StateObject private var dictation = Dictation()
+    @ObservedObject private var dictation = Dictation.shared
+    @State private var speakProblem: String?
     @State private var text = ""
     @State private var spoken = false
     @State private var message: String?
@@ -129,7 +130,7 @@ private struct AskCardView: View {
                 .disabled(busy)
             }
             HStack(alignment: .bottom) {
-                TextField(dictation.listening ? "Listening…" : "Your answer", text: $text, axis: .vertical)
+                TextField(listening ? "Listening…" : "Your answer", text: $text, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(1 ... 6)
                     .onChange(of: text) { _, new in if new.isEmpty { spoken = false } }
@@ -140,7 +141,7 @@ private struct AskCardView: View {
             }
             HStack {
                 if busy { ProgressView() }
-                if let m = message ?? dictation.problem { Text(m).font(.caption).foregroundStyle(.red) }
+                if let m = message ?? speakProblem { Text(m).font(.caption).foregroundStyle(.red) }
                 Spacer()
                 Button("Drop", role: .destructive) { confirmDrop = true }
                     .font(.caption)
@@ -153,37 +154,44 @@ private struct AskCardView: View {
                             titleVisibility: .visible) {
             Button("Drop", role: .destructive) { Task { message = await store.drop(ask) } }
         }
-        .onChange(of: dictation.text) { _, new in if dictation.listening { text = new } }
+        .onChange(of: dictation.text) { _, new in if listening { text = new } }
+        // The card can leave the list mid-hold (answered elsewhere): don't leave the microphone on.
+        .onDisappear { dictation.cancel(owner: ask.id) }
     }
 
-    /// Hold to speak; let go to stop.
+    /// Hold to speak; let go to stop. An endless long press reports the finger going down and coming up, and also
+    /// "up" when the press is cancelled (the list scrolls, an alert shows), so the microphone never stays on.
     private var speakButton: some View {
-        Image(systemName: dictation.listening ? "mic.fill" : "mic")
+        Image(systemName: listening ? "mic.fill" : "mic")
             .font(.title3)
-            .foregroundStyle(dictation.listening ? Color.red : Color.accentColor)
+            .foregroundStyle(listening ? Color.red : Color.accentColor)
             .frame(width: 36, height: 36)
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        if !dictation.listening { Task { await dictation.start() } }
+            .onLongPressGesture(minimumDuration: .infinity, maximumDistance: 60, perform: {}) { pressing in
+                if pressing {
+                    speakProblem = nil
+                    Task {
+                        await dictation.start(owner: ask.id)
+                        if let p = dictation.problem { speakProblem = p }
                     }
-                    .onEnded { _ in
-                        Task {
-                            let words = await dictation.stop()
-                            guard !words.isEmpty else { return }
-                            text = words
-                            spoken = true
-                            if sendSpokenNow { send(words, spoken: true) }
-                        }
+                } else {
+                    Task {
+                        let words = await dictation.stop(owner: ask.id)
+                        guard !words.isEmpty else { return }
+                        text = words
+                        spoken = true
+                        if sendSpokenNow { send(words, spoken: true) }
                     }
-            )
+                }
+            }
             .disabled(busy)
             .accessibilityLabel("Hold to speak")
     }
 
+    private var listening: Bool { dictation.owner == ask.id && dictation.listening }
+
     private var waitingWords: String {
-        if let seen = ask.waiterSeenAt, let t = PhoenixTime.clock(seen) { return "Nobody waiting since \(t)" }
+        if let seen = ask.waiterSeenAt, let t = LocalTime.clock(seen) { return "Nobody waiting since \(t)" }
         return "Nobody waiting"
     }
 
@@ -243,10 +251,10 @@ private struct RecentRow: View {
         var parts = [ask.sessionName.isEmpty ? ask.project : ask.sessionName]
         if let a = ask.answer {
             parts.append("“\(a.text)”" + (a.spoken == true ? " (spoken)" : ""))
-            parts.append("on \(a.device)" + (PhoenixTime.clock(a.at).map { " at \($0)" } ?? ""))
+            parts.append("on \(a.device)" + (LocalTime.clock(a.at).map { " at \($0)" } ?? ""))
         } else {
             parts.append(ask.state + (ask.closedBy.map { " by \($0)" } ?? ""))
-            if let at = ask.closedAt, let t = PhoenixTime.clock(at) { parts.append(t) }
+            if let at = ask.closedAt, let t = LocalTime.clock(at) { parts.append(t) }
         }
         return parts.joined(separator: " · ")
     }
