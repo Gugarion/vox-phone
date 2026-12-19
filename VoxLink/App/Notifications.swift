@@ -123,12 +123,15 @@ final class Notifications: NSObject, ObservableObject {
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
         pendingSeen.append(id)
         // One read can bring several: they go up together.
-        seenFlush?.cancel()
+        // Only a flush still waiting is replaced; one already sending goes on unhindered.
+        guard seenFlush == nil else { return }
         seenFlush = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled, let self, let p = self.pairing else { return }
+            guard let self else { return }
             let items = self.pendingSeen
             self.pendingSeen = []
+            self.seenFlush = nil
+            guard let p = self.pairing else { return }
             for r in NotifyAPI(base: p.base, key: p.key).seenRequests(items) { _ = await self.call(r) }
         }
     }
@@ -199,20 +202,28 @@ final class Notifications: NSObject, ObservableObject {
 }
 
 extension Notifications: UNUserNotificationCenterDelegate {
+    // The completion-handler forms, called on the main actor: the async forms can hand back on another thread.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            willPresent notification: UNNotification)
-        async -> UNNotificationPresentationOptions {
+                                            willPresent notification: UNNotification,
+                                            withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
         let payload = NotifyPayload(userInfo: notification.request.content.userInfo)
-        switch await inFront(payload) {
-        case .none: return []
-        case .banner: return [.banner, .list]
-        case .bannerWithSound: return [.banner, .list, .sound]
+        Task { @MainActor in
+            switch self.inFront(payload) {
+            case .none: done([])
+            case .banner: done([.banner, .list])
+            case .bannerWithSound: done([.banner, .list, .sound])
+            }
         }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            didReceive response: UNNotificationResponse) async {
+                                            didReceive response: UNNotificationResponse,
+                                            withCompletionHandler done: @escaping () -> Void) {
         let payload = NotifyPayload(userInfo: response.notification.request.content.userInfo)
-        await open(payload)
+        // Hands back at once; opening may wait on a read from the PC.
+        Task { @MainActor in
+            done()
+            await self.open(payload)
+        }
     }
 }

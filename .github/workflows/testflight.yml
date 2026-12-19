@@ -83,6 +83,7 @@ jobs:
           OPTS="$RUNNER_TEMP/CheckOptions.plist"
           sed "s/TEAM_ID_PLACEHOLDER/$TEAM_ID/" .github/testflight/ExportOptions.plist > "$OPTS"
           plutil -replace destination -string export "$OPTS"
+          plutil -remove testFlightInternalTestingOnly "$OPTS" 2>/dev/null || true
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/VoxLink.xcarchive" \
             -exportOptionsPlist "$OPTS" -exportPath "$RUNNER_TEMP/check" \
             -allowProvisioningUpdates \

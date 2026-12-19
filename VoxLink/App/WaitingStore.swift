@@ -23,6 +23,8 @@ final class WaitingStore: ObservableObject {
     private var api: AskAPI? { pairing.map { AskAPI(base: $0.base, key: $0.key, device: $0.device) } }
 
     func pair(_ p: Pairing) -> Bool {
+        // Another PC: the old one stops pushing here (the same PC moves the token to the new key itself).
+        if let old = pairing, old.base != p.base { Notifications.shared.unpairing(old) }
         guard PairingKeychain.save(p) else { return false }
         reads += 1  // a read still under way for the old PC is ignored
         pairing = p

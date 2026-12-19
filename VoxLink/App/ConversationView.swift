@@ -99,7 +99,7 @@ private struct ConversationList: View {
             }
             .onChange(of: conversation?.messages.count) { _, _ in scroll(proxy, conversation) }
             .onChange(of: conversation?.messages.last?.answers.count) { _, _ in scroll(proxy, conversation) }
-            .onChange(of: phone.focusMessage) { _, _ in scroll(proxy, conversation) }
+            .onChange(of: phone.focusMessage) { _, new in if new != nil { scroll(proxy, conversation) } }
             .onAppear { scroll(proxy, conversation, animated: false) }
         }
     }
