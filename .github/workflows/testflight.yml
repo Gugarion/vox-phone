@@ -76,6 +76,44 @@ jobs:
           grep -E "(^|: )error: |ARCHIVE (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" \
             | grep -vE "$PRIVATE_LINES" | sort -u | head -n 60 || true
           exit $status
+      - name: Check the signed push and Keychain entitlements
+        # The upload keeps no .ipa, so a copy is exported to look at. Only the push environment, the extension
+        # names and ok/missing are printed: the full entitlements hold the team ID.
+        run: |
+          OPTS="$RUNNER_TEMP/CheckOptions.plist"
+          sed "s/TEAM_ID_PLACEHOLDER/$TEAM_ID/" .github/testflight/ExportOptions.plist > "$OPTS"
+          plutil -replace destination -string export "$OPTS"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/VoxLink.xcarchive" \
+            -exportOptionsPlist "$OPTS" -exportPath "$RUNNER_TEMP/check" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            > "$RUNNER_TEMP/check.log" 2>&1 && status=0 || status=$?
+          if [ $status -ne 0 ]; then
+            grep -E "(^|: )error: |EXPORT (SUCCEEDED|FAILED)" "$RUNNER_TEMP/check.log" \
+              | grep -vE "$PRIVATE_LINES" | sort -u | head -n 40 || true
+            exit $status
+          fi
+          mkdir -p "$RUNNER_TEMP/ipa" && unzip -q "$RUNNER_TEMP"/check/*.ipa -d "$RUNNER_TEMP/ipa"
+          APP=$(ls -d "$RUNNER_TEMP"/ipa/Payload/*.app)
+          ok=1
+          ents() { codesign -d --entitlements - --xml "$1" > "$RUNNER_TEMP/ents.plist" 2>/dev/null || true; }
+          group() {
+            if /usr/libexec/PlistBuddy -c "Print :keychain-access-groups:0" "$RUNNER_TEMP/ents.plist" 2>/dev/null \
+              | grep -q '\.shared$'; then echo "$1 keychain group: ok"; else echo "$1 keychain group: missing"; ok=0; fi
+          }
+          ents "$APP"
+          APS=$(/usr/libexec/PlistBuddy -c "Print :aps-environment" "$RUNNER_TEMP/ents.plist" 2>/dev/null || echo missing)
+          echo "app aps-environment: $APS"
+          [ "$APS" = "production" ] || ok=0
+          group app
+          echo "extensions: $(ls "$APP/PlugIns" | tr '\n' ' ')"
+          if [ -d "$APP/PlugIns/VoxLinkNotify.appex" ]; then
+            ents "$APP/PlugIns/VoxLinkNotify.appex"
+            group VoxLinkNotify
+          else
+            echo "VoxLinkNotify.appex: missing"; ok=0
+          fi
+          [ $ok -eq 1 ]
       - name: Sign for App Store Connect and upload to TestFlight
         run: |
           OPTS="$RUNNER_TEMP/ExportOptions.plist"

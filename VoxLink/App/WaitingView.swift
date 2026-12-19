@@ -6,12 +6,14 @@ struct WaitingView: View {
     static let sendSpokenNowKey = "spokenAnswers.sendNow"
 
     @EnvironmentObject private var store: WaitingStore
+    @EnvironmentObject private var notifications: Notifications
     @Environment(\.scenePhase) private var scenePhase
     @State private var pairing = false
     @State private var showRecent = false
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             List {
                 if store.pairing == nil {
                     Section {
@@ -27,11 +29,14 @@ struct WaitingView: View {
                             Text(store.lastRead == nil ? "Reading…" : "Nothing waiting.").foregroundStyle(.secondary)
                         }
                         ForEach(store.waiting) { card in
-                            switch card {
-                            case .ask(let ask): AskCardView(ask: ask)
-                            case .permission(let p): PermissionCardView(card: p)
-                            case .unknown: EmptyView()
+                            Group {
+                                switch card {
+                                case .ask(let ask): AskCardView(ask: ask)
+                                case .permission(let p): PermissionCardView(card: p)
+                                case .unknown: EmptyView()
+                                }
                             }
+                            .id(card.id)
                         }
                     } header: {
                         Text("Waiting")
@@ -57,11 +62,27 @@ struct WaitingView: View {
                 }
             }
             .sheet(isPresented: $pairing) { PairView().environmentObject(store) }
+            .onChange(of: notifications.openCard) { _, _ in show(proxy) }
+            .onChange(of: store.lastRead) { _, _ in show(proxy) }
+            .onAppear { show(proxy) }
+            }
         }
         // Reads while on screen and in the foreground; the task stops when either ends.
         .task(id: scenePhase == .active && store.pairing != nil) {
             guard scenePhase == .active, store.pairing != nil else { return }
             await store.refreshWhileOpen()
+        }
+    }
+
+    /// To the card a notification tap asked for. A card not in a list read after the tap was answered elsewhere:
+    /// the tap just opens the tab.
+    private func show(_ proxy: ScrollViewProxy) {
+        guard let card = notifications.openCard else { return }
+        if store.waiting.contains(where: { $0.id == card }) {
+            notifications.openCard = nil
+            withAnimation { proxy.scrollTo(card, anchor: .top) }
+        } else if let read = store.lastRead, read > notifications.openCardAt {
+            notifications.openCard = nil
         }
     }
 }

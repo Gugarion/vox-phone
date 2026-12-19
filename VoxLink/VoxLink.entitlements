@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Push notifications from the PC (vox record 0010). The export for TestFlight sets production. -->
+	<key>aps-environment</key>
+	<string>development</string>
+	<!-- The pairing, shared with the notification extension: first in the list, so new items go there. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(VOX_SHARED_GROUP)</string>
+	</array>
+</dict>
+</plist>

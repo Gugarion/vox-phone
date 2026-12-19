@@ -82,6 +82,20 @@ final class PhoneStore: ObservableObject {
                             named: defaults.bool(forKey: Self.selectedNamedKey))
     }
 
+    /// A message the conversation scrolls to once it shows it, set by a notification tap.
+    @Published var focusMessage: String?
+
+    /// A notification tap: picks the session and shows its conversation at that message.
+    func open(sessionID: String, messageID: String?) async {
+        if !sessions.contains(where: { $0.id == sessionID }) { await refreshSessions() }
+        if let s = sessions.first(where: { $0.id == sessionID }) {
+            select(s)
+        } else if selectedID != sessionID {
+            select(PhoneSession(id: sessionID, name: ""))
+        }
+        focusMessage = messageID?.lowercased()
+    }
+
     func select(_ session: PhoneSession) {
         selectedID = session.id
         defaults.set(session.id, forKey: Self.selectedKey)

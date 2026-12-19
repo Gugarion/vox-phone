@@ -1,6 +1,5 @@
 import AVFoundation
 import SwiftUI
-import UserNotifications
 
 /// The first tab (layout A): the sessions in a row, the picked session's conversation (what the PC heard, the
 /// answers with Play again, failures with what to do, permission requests), and at the bottom the screenshot tray
@@ -48,12 +47,11 @@ struct ConversationView: View {
         return SessionRules.label(s, among: phone.sessions)
     }
 
-    /// Microphone and notifications, asked on the first open.
+    /// The microphone, asked on the first open. Notifications are asked once paired (`Notifications.start`).
     private func askOnce() async {
         guard !askedPermissions else { return }
         askedPermissions = true
         _ = await AVAudioApplication.requestRecordPermission()
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
     }
 }
 
@@ -99,10 +97,24 @@ private struct ConversationList: View {
                 await phone.refreshSessions()
                 if let id = phone.selectedID { _ = await phone.readConversation(id) }
             }
-            .onChange(of: conversation?.messages.count) { _, _ in withAnimation { proxy.scrollTo("end") } }
-            .onChange(of: conversation?.messages.last?.answers.count) { _, _ in withAnimation { proxy.scrollTo("end") } }
-            .onAppear { proxy.scrollTo("end") }
+            .onChange(of: conversation?.messages.count) { _, _ in scroll(proxy, conversation) }
+            .onChange(of: conversation?.messages.last?.answers.count) { _, _ in scroll(proxy, conversation) }
+            .onChange(of: phone.focusMessage) { _, _ in scroll(proxy, conversation) }
+            .onAppear { scroll(proxy, conversation, animated: false) }
         }
+    }
+
+    /// To the message a notification tap asked for, once the conversation has it; otherwise to the end.
+    private func scroll(_ proxy: ScrollViewProxy, _ conversation: Conversation?, animated: Bool = true) {
+        if let focus = phone.focusMessage {
+            guard let conversation else { return }  // not read yet: wait for it
+            phone.focusMessage = nil
+            if conversation.message(focus) != nil {
+                withAnimation { proxy.scrollTo(focus, anchor: .top) }
+                return
+            }
+        }
+        if animated { withAnimation { proxy.scrollTo("end") } } else { proxy.scrollTo("end") }
     }
 }
 

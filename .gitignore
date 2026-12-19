@@ -4,6 +4,7 @@ DerivedData/
 # Written by xcodegen
 VoxLink/Info.plist
 VoxLinkWidget/Info.plist
+VoxLinkNotify/Info.plist
 *.p8
 *.env
 .DS_Store

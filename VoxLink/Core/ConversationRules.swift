@@ -126,6 +126,16 @@ enum Arrival: Equatable {
     }
 }
 
+extension NotifyIDs {
+    /// The notification item an arrival matches, for "seen" and for removing a delivered notification.
+    static func of(_ arrival: Arrival) -> String {
+        switch arrival {
+        case let .answer(messageID, n): return answer(messageID: messageID, n: n)
+        case let .failed(messageID, _): return failed(messageID: messageID)
+        }
+    }
+}
+
 /// The screenshots that go with a message: the one the Talk action took first, then the tray's, at most five
 /// (the router's limit).
 enum Screenshots {

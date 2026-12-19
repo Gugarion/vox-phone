@@ -1,59 +1,13 @@
 import Foundation
-import Security
 import SwiftUI
-
-/// The key lives in the Keychain (this device only); the address and device name in the app's settings.
-enum PairingKeychain {
-    private static let service = "voxlink.router"
-    private static let account = "device-key"
-    private static let baseKey = "pairing.base"
-    private static let deviceKey = "pairing.device"
-
-    static func load() -> Pairing? {
-        let d = UserDefaults.standard
-        guard let baseText = d.string(forKey: baseKey), let base = URL(string: baseText),
-              let device = d.string(forKey: deviceKey) else { return nil }
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account, kSecReturnData as String: true,
-                                    kSecMatchLimit as String: kSecMatchLimitOne]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data,
-              let key = String(data: data, encoding: .utf8) else { return nil }
-        return Pairing(base: base, key: key, device: device)
-    }
-
-    /// Replaces the stored pairing; if the Keychain refuses, the old one stays as it was.
-    @discardableResult
-    static func save(_ p: Pairing) -> Bool {
-        let match: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account]
-        let change: [String: Any] = [kSecValueData as String: Data(p.key.utf8),
-                                     kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-        var status = SecItemUpdate(match as CFDictionary, change as CFDictionary)
-        if status == errSecItemNotFound {
-            status = SecItemAdd(match.merging(change) { $1 } as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { return false }
-        UserDefaults.standard.set(p.base.absoluteString, forKey: baseKey)
-        UserDefaults.standard.set(p.device, forKey: deviceKey)
-        return true
-    }
-
-    static func clear() {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account]
-        SecItemDelete(query as CFDictionary)
-        UserDefaults.standard.removeObject(forKey: baseKey)
-        UserDefaults.standard.removeObject(forKey: deviceKey)
-    }
-}
 
 /// The waiting list: read from the router when the app opens and every 5 s while it is on screen.
 @MainActor
 final class WaitingStore: ObservableObject {
     static let shared = WaitingStore()
 
-    @Published private(set) var pairing: Pairing? = PairingKeychain.load()
+    /// Read once at launch; a pairing kept by an older build moves to the shared Keychain item here.
+    @Published private(set) var pairing: Pairing? = PairingKeychain.load(migrate: true)
     @Published private(set) var waiting: [Card] = []
     @Published private(set) var recent: [Ask] = []
     /// Why the last read failed; the list shown is then the last one that worked.
@@ -75,10 +29,13 @@ final class WaitingStore: ObservableObject {
         waiting = []
         recent = []
         problem = nil
+        Notifications.shared.paired()
         return true
     }
 
     func unpair() {
+        // The PC stops pushing to this phone first, while the key still works.
+        if let old = pairing { Notifications.shared.unpairing(old) }
         PairingKeychain.clear()
         reads += 1
         pairing = nil
@@ -120,17 +77,22 @@ final class WaitingStore: ObservableObject {
         let label = option.flatMap { $0 < ask.options.count ? ask.options[$0].label : nil }
         let r = await run("ask:" + ask.id, api.answerRequest(askID: ask.id, text: text, option: option, label: label,
                                                              spoken: spoken), as: Ask.self)
+        if r == nil { Notifications.shared.tidy(askID: ask.id) }
         return r
     }
 
     func drop(_ ask: Ask) async -> String? {
         guard let api else { return "Not paired." }
-        return await run("ask:" + ask.id, api.dropRequest(askID: ask.id), as: Ask.self)
+        let r = await run("ask:" + ask.id, api.dropRequest(askID: ask.id), as: Ask.self)
+        if r == nil { Notifications.shared.tidy(askID: ask.id) }
+        return r
     }
 
     func verdict(_ p: PermissionCard, allow: Bool) async -> String? {
         guard let api else { return "Not paired." }
-        return await run("perm:" + p.id, api.verdictRequest(permissionID: p.id, allow: allow), as: VerdictReply.self)
+        let r = await run("perm:" + p.id, api.verdictRequest(permissionID: p.id, allow: allow), as: VerdictReply.self)
+        if r == nil { Notifications.shared.tidy(permissionCard: p.id) }
+        return r
     }
 
     /// Checks a pairing before it is saved: the address answers and the key is a device key.

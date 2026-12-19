@@ -9,6 +9,14 @@ settings:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
+    # The Keychain access group the app and the notification extension share (vox record 0010).
+    VOX_SHARED_GROUP: ${BUNDLE_ID}.shared
+  configs:
+    # Which Apple push service the token belongs to; every TestFlight build is Release.
+    Debug:
+      VOX_PUSH_ENV: sandbox
+    Release:
+      VOX_PUSH_ENV: production
 schemes:
   # The rules in VoxLink/Core, tested on the Mac itself: no simulator and no signing.
   VoxLinkTests:
@@ -40,9 +48,11 @@ targets:
       - path: VoxLink
     dependencies:
       - target: VoxLinkWidget
+      - target: VoxLinkNotify
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID}
+        CODE_SIGN_ENTITLEMENTS: VoxLink/VoxLink.entitlements
         DEVELOPMENT_TEAM: ${TEAM_ID}
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"
@@ -62,6 +72,7 @@ targets:
         NSLocalNetworkUsageDescription: Vox Link talks to your own PC.
         NSCameraUsageDescription: Vox Link scans the pairing QR code your PC shows.
         NSSpeechRecognitionUsageDescription: Vox Link turns a spoken answer into text on this phone.
+        VoxPushEnv: $(VOX_PUSH_ENV)
   # The Live Activity: Dynamic Island and Lock Screen.
   VoxLinkWidget:
     type: app-extension
@@ -83,3 +94,28 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+  # Shows the real text of a Vox push, read from the PC (vox record 0010).
+  VoxLinkNotify:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: VoxLinkNotify
+      - path: VoxLink/Keychain
+      - path: VoxLink/Core/Pairing.swift
+      - path: VoxLink/Core/Notify.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID}.notify
+        DEVELOPMENT_TEAM: ${TEAM_ID}
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: VoxLinkNotify/VoxLinkNotify.entitlements
+    info:
+      path: VoxLinkNotify/Info.plist
+      properties:
+        CFBundleDisplayName: Vox Link
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService

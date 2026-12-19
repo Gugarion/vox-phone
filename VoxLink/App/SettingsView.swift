@@ -3,12 +3,24 @@ import SwiftUI
 /// Settings: how recording and answers behave, the last screenshot the Talk action took, and the log.
 struct SettingsView: View {
     @EnvironmentObject private var session: VoiceSession
+    @EnvironmentObject private var waiting: WaitingStore
+    @EnvironmentObject private var notifications: Notifications
     @AppStorage(VoiceSession.lowerGameSoundKey) private var lowerGameSound = true
     @AppStorage(VoiceSession.speechLevelKey) private var speechLevel = -40.0
 
     var body: some View {
         NavigationStack {
             Form {
+                if waiting.pairing != nil {
+                    Section("Notifications") {
+                        Text(notifications.status.line)
+                        if notifications.status == .offInSettings,
+                           let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                            Link("Open iOS Settings", destination: url)
+                        }
+                    }
+                }
+
                 Section("Settings") {
                     Toggle("Lower the game's sound", isOn: $lowerGameSound)
                     VStack(alignment: .leading) {
