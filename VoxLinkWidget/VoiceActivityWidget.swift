@@ -48,20 +48,30 @@ private func phaseWords(_ context: ActivityViewContext<VoiceActivityAttributes>)
     if context.isStale { return "Waiting, open the app" }
     switch context.state.phase {
     case .recording: return "Recording"
+    case .sending: return "Sending"
     case .thinking: return "Thinking"
+    case .stillWaiting: return "Still waiting"
     case .answering: return "Answering"
     case .nothingHeard: return "Nothing heard"
+    case .failed: return context.state.reason ?? "Failed"
     }
 }
 
-/// A red dot while recording, otherwise an hourglass.
+/// A red dot while recording, a speaker while answering, a warning when it failed, otherwise an hourglass.
 private struct PhaseIcon: View {
     let phase: VoiceActivityAttributes.Phase
 
     var body: some View {
-        if phase == .recording {
+        switch phase {
+        case .recording:
             Image(systemName: "circle.fill").foregroundStyle(.red)
-        } else {
+        case .sending:
+            Image(systemName: "arrow.up.circle").foregroundStyle(.blue)
+        case .answering:
+            Image(systemName: "speaker.wave.2.fill").foregroundStyle(.green)
+        case .nothingHeard, .failed:
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+        case .thinking, .stillWaiting:
             Image(systemName: "hourglass").foregroundStyle(.orange)
         }
     }

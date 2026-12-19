@@ -27,38 +27,69 @@ final class RecordingFlowTests: XCTestCase {
 
     func testPressWithoutMic() { check(.idle, .press(micAllowed: false), [.askToOpenApp], .idle) }
 
-    func testSecondPressStops() {
-        check(.recording, .press(micAllowed: true), [.keepAndSchedule], .waiting)
-        check(.recording, .press(micAllowed: false), [.keepAndSchedule], .waiting)
+    func testSecondPressSends() {
+        check(.recording, .press(micAllowed: true), [.upload], .waiting)
+        check(.recording, .press(micAllowed: false), [.upload], .waiting)
     }
 
-    func testSilenceStops() {
-        check(.recording, .ended(.silence), [.keepAndSchedule], .waiting)
-        check(.recording, .ended(.timeLimit), [.keepAndSchedule], .waiting)
+    func testSilenceSends() {
+        check(.recording, .ended(.silence), [.upload], .waiting)
+        check(.recording, .ended(.timeLimit), [.upload], .waiting)
     }
 
-    func testNothingHeardPlaysNothing() {
+    func testNothingHeardSendsNothing() {
         check(.recording, .ended(.nothingHeard), [.discard, .showNothingHeard, .finish], .idle)
     }
 
     func testCancel() { check(.recording, .cancel, [.discard, .finish], .idle) }
 
-    func testCallKeepsWhatWasSaid() { check(.recording, .interrupted, [.keepAndSchedule], .waiting) }
+    func testCallKeepsWhatWasSaid() { check(.recording, .interrupted, [.upload], .waiting) }
 
-    func testPressWhileWaiting() {
-        check(.waiting, .press(micAllowed: true), [.dropPlaybacks, .startRecording], .recording)
+    func testUploadedShowsThinking() { check(.waiting, .uploaded, [.showThinking], .waiting) }
+
+    func testUploadFailedShowsWhy() {
+        check(.waiting, .uploadFailed, [.stopAnswers, .showFailure, .finish], .idle)
     }
 
-    func testCancelWhileWaiting() { check(.waiting, .cancel, [.dropPlaybacks, .finish], .idle) }
+    func testAnswerPlays() { check(.waiting, .answerArrived, [.playAnswers], .waiting) }
 
-    func testDone() {
-        check(.waiting, .allPlayed, [.dropPlaybacks, .finish], .idle)
-        check(.waiting, .keepAliveExpired, [.dropPlaybacks, .finish], .idle)
+    func testStillWaiting() { check(.waiting, .stillWaiting, [.showStillWaiting], .waiting) }
+
+    func testSettled() {
+        check(.waiting, .settled(failed: false), [.stopAnswers, .finish], .idle)
+        check(.waiting, .settled(failed: true), [.stopAnswers, .showFailure, .finish], .idle)
+    }
+
+    /// A press while an answer plays starts the next question at once; the answer stops.
+    func testPressWhileWaitingWinsOverAnAnswer() {
+        var f = flow(in: .waiting)
+        XCTAssertEqual(f.handle(.answerArrived), [.playAnswers])
+        XCTAssertEqual(f.handle(.press(micAllowed: true)), [.stopAnswers, .startRecording])
+        XCTAssertEqual(f.phase, .recording)
+    }
+
+    func testCancelWhileWaiting() { check(.waiting, .cancel, [.stopAnswers, .finish], .idle) }
+
+    func testKeepAliveRunsOut() { check(.waiting, .keepAliveExpired, [.stopAnswers, .finish], .idle) }
+
+    func testSendAgainOnlyFromRest() {
+        check(.idle, .resend, [.resendUpload], .waiting)
+        check(.recording, .resend, [], .recording)
+        check(.waiting, .resend, [], .waiting)
+    }
+
+    func testSendAgainThenAnswered() {
+        var f = RecordingFlow()
+        XCTAssertEqual(f.handle(.resend), [.resendUpload])
+        XCTAssertEqual(f.handle(.uploaded), [.showThinking])
+        XCTAssertEqual(f.handle(.answerArrived), [.playAnswers])
+        XCTAssertEqual(f.handle(.settled(failed: false)), [.stopAnswers, .finish])
+        XCTAssertEqual(f.phase, .idle)
     }
 
     func testLateSilenceAfterPressIsIgnored() {
         var f = flow(in: .recording)
-        XCTAssertEqual(f.handle(.press(micAllowed: true)), [.keepAndSchedule])
+        XCTAssertEqual(f.handle(.press(micAllowed: true)), [.upload])
         XCTAssertEqual(f.handle(.ended(.silence)), [])
         XCTAssertEqual(f.phase, .waiting)
     }
@@ -71,11 +102,11 @@ final class RecordingFlowTests: XCTestCase {
     func testPressJustAfterSilenceIsIgnored() {
         let t0 = Date()
         var f = flow(in: .recording)
-        XCTAssertEqual(f.handle(.ended(.silence), at: t0), [.keepAndSchedule])
+        XCTAssertEqual(f.handle(.ended(.silence), at: t0), [.upload])
         XCTAssertEqual(f.handle(.press(micAllowed: true), at: t0.addingTimeInterval(0.3)), [])
         XCTAssertEqual(f.phase, .waiting)
         XCTAssertEqual(f.handle(.press(micAllowed: true), at: t0.addingTimeInterval(1.5)),
-                       [.dropPlaybacks, .startRecording])
+                       [.stopAnswers, .startRecording])
         XCTAssertEqual(f.phase, .recording)
     }
 
@@ -91,19 +122,26 @@ final class RecordingFlowTests: XCTestCase {
         let t0 = Date()
         var f = RecordingFlow()
         XCTAssertEqual(f.handle(.press(micAllowed: true), at: t0), [.startRecording])
-        XCTAssertEqual(f.handle(.press(micAllowed: true), at: t0.addingTimeInterval(0.3)), [.keepAndSchedule])
+        XCTAssertEqual(f.handle(.press(micAllowed: true), at: t0.addingTimeInterval(0.3)), [.upload])
+    }
+
+    func testLimits() {
+        XCTAssertEqual(RecordingFlow.stillWaitingAfter, 180)
+        XCTAssertEqual(RecordingFlow.keepAliveLimit, 900)
     }
 
     func testUnlistedEventsDoNothing() {
         let all: [FlowEvent] = [
             .press(micAllowed: true), .press(micAllowed: false), .ended(.silence), .ended(.nothingHeard),
-            .ended(.timeLimit), .cancel, .interrupted, .allPlayed, .keepAliveExpired,
+            .ended(.timeLimit), .cancel, .interrupted, .uploaded, .uploadFailed, .answerArrived, .stillWaiting,
+            .settled(failed: false), .settled(failed: true), .keepAliveExpired, .resend,
         ]
         let listed: [FlowPhase: [FlowEvent]] = [
-            .idle: [.press(micAllowed: true), .press(micAllowed: false)],
+            .idle: [.press(micAllowed: true), .press(micAllowed: false), .resend],
             .recording: [.press(micAllowed: true), .press(micAllowed: false), .ended(.silence),
                          .ended(.nothingHeard), .ended(.timeLimit), .cancel, .interrupted],
-            .waiting: [.press(micAllowed: true), .press(micAllowed: false), .cancel, .allPlayed, .keepAliveExpired],
+            .waiting: [.press(micAllowed: true), .press(micAllowed: false), .uploaded, .uploadFailed, .answerArrived,
+                       .stillWaiting, .settled(failed: false), .settled(failed: true), .cancel, .keepAliveExpired],
         ]
         for phase in [FlowPhase.idle, .recording, .waiting] {
             for event in all where !listed[phase]!.contains(event) {

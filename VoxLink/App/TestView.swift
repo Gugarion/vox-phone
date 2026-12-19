@@ -2,18 +2,37 @@ import AVFoundation
 import SwiftUI
 import UserNotifications
 
-/// The test app's one screen: the Talk button, the last screenshot, the settings and the log.
+/// The Talk screen until the conversation screen comes: the session the Talk action sends to, the Talk button,
+/// recordings waiting to go again, the settings and the log.
 struct TestView: View {
     @EnvironmentObject private var session: VoiceSession
+    @EnvironmentObject private var phone: PhoneStore
     @AppStorage(VoiceSession.lowerGameSoundKey) private var lowerGameSound = true
     @AppStorage(VoiceSession.speechLevelKey) private var speechLevel = -40.0
-    @AppStorage(VoiceSession.pcAddressKey) private var pcAddress = ""
     @AppStorage("askedPermissions") private var askedPermissions = false
     @State private var message = ""
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("Send to") {
+                    if phone.sessions.isEmpty {
+                        Text(phone.problem ?? "No sessions on the PC.").foregroundStyle(.secondary)
+                    }
+                    ForEach(phone.sessions) { s in
+                        Button {
+                            phone.select(s)
+                        } label: {
+                            HStack {
+                                Text(s.name.isEmpty ? s.key : s.name)
+                                if !s.isOpen { Text("ended").font(.caption).foregroundStyle(.secondary) }
+                                Spacer()
+                                if s.id == phone.selectedID { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                }
+
                 Section {
                     Button {
                         Task {
@@ -30,7 +49,16 @@ struct TestView: View {
                             .font(.title2)
                     }
                     Text("Now: \(phaseWords)").foregroundStyle(.secondary)
+                    if let outcome = session.lastOutcome { Text("Last: \(outcome)").foregroundStyle(.secondary) }
                     if !message.isEmpty { Text(message).foregroundStyle(.red) }
+                }
+
+                if !phone.outbox.isEmpty {
+                    Section("Not sent") {
+                        ForEach(phone.outbox, id: \.messageID) { item in
+                            OutboxRow(item: item)
+                        }
+                    }
                 }
 
                 Section("Last screenshot") {
@@ -47,10 +75,6 @@ struct TestView: View {
                         Text("Speech level: \(Int(speechLevel)) dB")
                         Slider(value: $speechLevel, in: -60 ... -20, step: 1)
                     }
-                    TextField("PC address", text: $pcAddress)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
                 }
 
                 Section("Log") {
@@ -66,8 +90,10 @@ struct TestView: View {
                 }
             }
             .navigationTitle("Vox Link")
+            .refreshable { await phone.refreshSessions() }
         }
         .task { await askOnce() }
+        .task { await phone.followSessions() }
     }
 
     private var phaseWords: String {
@@ -84,5 +110,36 @@ struct TestView: View {
         askedPermissions = true
         _ = await AVAudioApplication.requestRecordPermission()
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+    }
+}
+
+/// A recording kept on the phone: why it didn't go, and what can be done.
+private struct OutboxRow: View {
+    @EnvironmentObject private var session: VoiceSession
+    @EnvironmentObject private var phone: PhoneStore
+    let item: PendingMessage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(item.sessionName.isEmpty ? "No session" : "To \(item.sessionName)")
+            if let error = item.lastError { Text(error).font(.caption).foregroundStyle(.secondary) }
+            HStack {
+                if item.offersSendAgain {
+                    Button("Send again") { session.sendAgain(item.messageID) }
+                        .disabled(session.phase != .idle)
+                }
+                if item.status == .chooseSession || item.status == .sendAgain,
+                   let picked = phone.selected, picked.id != item.sessionID {
+                    Button("Send to \(picked.name)") {
+                        phone.retarget(item.messageID, to: picked)
+                        session.sendAgain(item.messageID)
+                    }
+                    .disabled(session.phase != .idle)
+                }
+                Spacer()
+                Button("Delete", role: .destructive) { phone.discard(item.messageID) }
+            }
+            .buttonStyle(.borderless)
+        }
     }
 }

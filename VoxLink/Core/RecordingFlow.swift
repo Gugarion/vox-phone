@@ -3,11 +3,27 @@ import Foundation
 enum FlowPhase: Equatable { case idle, recording, waiting }
 
 enum FlowEvent: Equatable {
-    case press(micAllowed: Bool), ended(SilenceDetector.End), cancel, interrupted, allPlayed, keepAliveExpired
+    case press(micAllowed: Bool), ended(SilenceDetector.End), cancel, interrupted
+    /// The PC has the recording (202 or 200).
+    case uploaded
+    /// The upload failed; the recording stays in the outbox.
+    case uploadFailed
+    /// One or more new answers are ready to play.
+    case answerArrived
+    /// Three minutes and still no answer.
+    case stillWaiting
+    /// The question is settled and every answer has played. `failed`: it ended without an answer.
+    case settled(failed: Bool)
+    case keepAliveExpired
+    /// Send again, from the app: a recording kept in the outbox goes up once more with its own message ID.
+    case resend
 }
 
 enum FlowAction: Equatable {
-    case askToOpenApp, dropPlaybacks, startRecording, keepAndSchedule, discard, showNothingHeard, finish
+    case askToOpenApp, startRecording, upload, resendUpload, discard, showNothingHeard, finish
+    /// Stop following the question and stop any answer playing. The question goes on on the PC.
+    case stopAnswers
+    case showThinking, playAnswers, showStillWaiting, showFailure
 }
 
 /// What each press or event does. An event that doesn't fit the phase does nothing, so a late
@@ -16,6 +32,10 @@ enum FlowAction: Equatable {
 struct RecordingFlow {
     /// A press this soon after a recording ended by itself is ignored.
     static let pressGrace: TimeInterval = 1
+    /// "Still waiting" after this long without an answer.
+    static let stillWaitingAfter: TimeInterval = 3 * 60
+    /// The app stops keeping itself running this long after a recording ended.
+    static let keepAliveLimit: TimeInterval = 15 * 60
 
     private(set) var phase: FlowPhase = .idle
     private var endedByItselfAt: Date?
@@ -30,14 +50,18 @@ struct RecordingFlow {
             return [.startRecording]
         case (.idle, .press(micAllowed: false)):
             return [.askToOpenApp]
+        // Send again only from rest: while recording or waiting the button is off.
+        case (.idle, .resend):
+            phase = .waiting
+            return [.resendUpload]
 
         case (.recording, .ended(.silence)), (.recording, .ended(.timeLimit)):
             endedByItselfAt = now
             phase = .waiting
-            return [.keepAndSchedule]
+            return [.upload]
         case (.recording, .press), (.recording, .interrupted):
             phase = .waiting
-            return [.keepAndSchedule]
+            return [.upload]
         case (.recording, .ended(.nothingHeard)):
             endedByItselfAt = now
             phase = .idle
@@ -46,14 +70,30 @@ struct RecordingFlow {
             phase = .idle
             return [.discard, .finish]
 
+        // A press while waiting starts the next question at once, even over an answer that is playing.
         case (.waiting, .press(micAllowed: true)):
             phase = .recording
-            return [.dropPlaybacks, .startRecording]
+            return [.stopAnswers, .startRecording]
         case (.waiting, .press(micAllowed: false)):
             return [.askToOpenApp]
-        case (.waiting, .cancel), (.waiting, .allPlayed), (.waiting, .keepAliveExpired):
+        case (.waiting, .uploaded):
+            return [.showThinking]
+        case (.waiting, .uploadFailed):
             phase = .idle
-            return [.dropPlaybacks, .finish]
+            return [.stopAnswers, .showFailure, .finish]
+        case (.waiting, .answerArrived):
+            return [.playAnswers]
+        case (.waiting, .stillWaiting):
+            return [.showStillWaiting]
+        case (.waiting, .settled(failed: false)):
+            phase = .idle
+            return [.stopAnswers, .finish]
+        case (.waiting, .settled(failed: true)):
+            phase = .idle
+            return [.stopAnswers, .showFailure, .finish]
+        case (.waiting, .cancel), (.waiting, .keepAliveExpired):
+            phase = .idle
+            return [.stopAnswers, .finish]
 
         default:
             return []

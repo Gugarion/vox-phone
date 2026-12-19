@@ -12,6 +12,7 @@ struct VoxLinkApp: App {
             RootView()
                 .environmentObject(WaitingStore.shared)
                 .environmentObject(VoiceSession.shared)
+                .environmentObject(PhoneStore.shared)
         }
     }
 }
@@ -25,7 +26,7 @@ private struct RootView: View {
                 .tabItem { Label("Waiting", systemImage: "questionmark.bubble") }
                 .badge(store.waiting.count)
             TestView()
-                .tabItem { Label("Talk test", systemImage: "waveform") }
+                .tabItem { Label("Talk", systemImage: "waveform") }
         }
     }
 }
