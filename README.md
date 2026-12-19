@@ -1,7 +1,11 @@
 # Vox Link
 
-An iPhone app for talking to a program on your own PC from inside any other app. At this stage it is a test
-app: it records from a Shortcuts action without opening, then plays the recording back later by itself.
+An iPhone app for talking to a program on your own PC from inside any other app. It has two tabs:
+
+- **Waiting**: questions and permission requests waiting on the PC's router, answered by tapping an option, typing, or
+  holding the microphone (recognized on the phone). Pair by scanning the QR code the PC shows; the key is kept in the
+  Keychain. Read when the app opens and every 5 s while it is on screen.
+- **Talk test**: records from a Shortcuts action without opening, then plays the recording back later by itself.
 
 There is no Mac involved. GitHub Actions generates the Xcode project from `project.yml` with xcodegen:
 

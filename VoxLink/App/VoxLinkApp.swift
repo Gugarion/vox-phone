@@ -9,7 +9,23 @@ struct VoxLinkApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TestView().environmentObject(VoiceSession.shared)
+            RootView()
+                .environmentObject(WaitingStore.shared)
+                .environmentObject(VoiceSession.shared)
+        }
+    }
+}
+
+private struct RootView: View {
+    @EnvironmentObject private var store: WaitingStore
+
+    var body: some View {
+        TabView {
+            WaitingView()
+                .tabItem { Label("Waiting", systemImage: "questionmark.bubble") }
+                .badge(store.waiting.count)
+            TestView()
+                .tabItem { Label("Talk test", systemImage: "waveform") }
         }
     }
 }

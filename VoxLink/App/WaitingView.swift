@@ -1,0 +1,253 @@
+import SwiftUI
+
+/// "Waiting": every lane's open questions and the vox sessions' permission requests, oldest first, then the
+/// answered ones of the last 14 days. Read when the app opens and every 5 s while it is on screen.
+struct WaitingView: View {
+    static let sendSpokenNowKey = "spokenAnswers.sendNow"
+
+    @EnvironmentObject private var store: WaitingStore
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pairing = false
+    @State private var showRecent = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if store.pairing == nil {
+                    Section {
+                        Text("Pair with the PC to see the questions waiting for you.")
+                        Button("Pair") { pairing = true }
+                    }
+                } else {
+                    if let problem = store.problem {
+                        Section { Label(problem, systemImage: "wifi.exclamationmark").foregroundStyle(.orange) }
+                    }
+                    Section {
+                        if store.waiting.isEmpty {
+                            Text(store.lastRead == nil ? "Reading…" : "Nothing waiting.").foregroundStyle(.secondary)
+                        }
+                        ForEach(store.waiting) { card in
+                            switch card {
+                            case .ask(let ask): AskCardView(ask: ask)
+                            case .permission(let p): PermissionCardView(card: p)
+                            case .unknown: EmptyView()
+                            }
+                        }
+                    } header: {
+                        Text("Waiting")
+                    } footer: {
+                        if let t = store.lastRead {
+                            Text("Read at \(t.formatted(date: .omitted, time: .standard))")
+                        }
+                    }
+                    if !store.recent.isEmpty {
+                        Section("Answered, last 14 days") {
+                            DisclosureGroup("\(store.recent.count) recent", isExpanded: $showRecent) {
+                                ForEach(store.recent) { RecentRow(ask: $0) }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Waiting")
+            .refreshable { await store.refresh() }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { pairing = true } label: { Image(systemName: "gearshape") }
+                }
+            }
+            .sheet(isPresented: $pairing) { PairView().environmentObject(store) }
+        }
+        // Reads while on screen and in the foreground; the task stops when either ends.
+        .task(id: scenePhase == .active && store.pairing != nil) {
+            guard scenePhase == .active, store.pairing != nil else { return }
+            await store.refreshWhileOpen()
+        }
+    }
+}
+
+private struct CardHeader: View {
+    let title: String
+    let detail: String
+    let createdAt: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                if let age = PhoenixTime.age(createdAt) { Text(age).font(.caption).foregroundStyle(.secondary) }
+            }
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct AskCardView: View {
+    let ask: Ask
+    @EnvironmentObject private var store: WaitingStore
+    @AppStorage(WaitingView.sendSpokenNowKey) private var sendSpokenNow = false
+    @StateObject private var dictation = Dictation()
+    @State private var text = ""
+    @State private var spoken = false
+    @State private var message: String?
+    @State private var confirmDrop = false
+
+    private var busy: Bool { store.busy.contains("ask:" + ask.id) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            CardHeader(title: ask.sessionName.isEmpty ? ask.project : ask.sessionName,
+                       detail: [ask.machine, ask.project].filter { !$0.isEmpty }.joined(separator: " · "),
+                       createdAt: ask.createdAt)
+            Text(ask.question).font(.body.weight(.semibold))
+            if let context = ask.context, !context.isEmpty {
+                Text(context).font(.callout).foregroundStyle(.secondary)
+            }
+            if !ask.waiting {
+                Label(waitingWords, systemImage: "moon.zzz").font(.caption).foregroundStyle(.orange)
+            }
+            ForEach(Array(ask.options.enumerated()), id: \.offset) { index, option in
+                Button {
+                    Task { message = await store.answer(ask, text: nil, option: index, spoken: false) }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(option.label).fontWeight(.medium)
+                            if option.recommended == true {
+                                Text("recommended").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(.tint.opacity(0.15), in: Capsule())
+                            }
+                        }
+                        if let d = option.description, !d.isEmpty {
+                            Text(d).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+                .disabled(busy)
+            }
+            HStack(alignment: .bottom) {
+                TextField(dictation.listening ? "Listening…" : "Your answer", text: $text, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1 ... 6)
+                    .onChange(of: text) { _, new in if new.isEmpty { spoken = false } }
+                speakButton
+                Button("Send") { send(text, spoken: spoken) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            HStack {
+                if busy { ProgressView() }
+                if let m = message ?? dictation.problem { Text(m).font(.caption).foregroundStyle(.red) }
+                Spacer()
+                Button("Drop", role: .destructive) { confirmDrop = true }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .disabled(busy)
+            }
+        }
+        .padding(.vertical, 4)
+        .confirmationDialog("Drop this question? The lane is told it was dropped.", isPresented: $confirmDrop,
+                            titleVisibility: .visible) {
+            Button("Drop", role: .destructive) { Task { message = await store.drop(ask) } }
+        }
+        .onChange(of: dictation.text) { _, new in if dictation.listening { text = new } }
+    }
+
+    /// Hold to speak; let go to stop.
+    private var speakButton: some View {
+        Image(systemName: dictation.listening ? "mic.fill" : "mic")
+            .font(.title3)
+            .foregroundStyle(dictation.listening ? Color.red : Color.accentColor)
+            .frame(width: 36, height: 36)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        if !dictation.listening { Task { await dictation.start() } }
+                    }
+                    .onEnded { _ in
+                        Task {
+                            let words = await dictation.stop()
+                            guard !words.isEmpty else { return }
+                            text = words
+                            spoken = true
+                            if sendSpokenNow { send(words, spoken: true) }
+                        }
+                    }
+            )
+            .disabled(busy)
+            .accessibilityLabel("Hold to speak")
+    }
+
+    private var waitingWords: String {
+        if let seen = ask.waiterSeenAt, let t = PhoenixTime.clock(seen) { return "Nobody waiting since \(t)" }
+        return "Nobody waiting"
+    }
+
+    private func send(_ words: String, spoken: Bool) {
+        let t = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        Task {
+            message = await store.answer(ask, text: t, option: nil, spoken: spoken)
+            if message == nil {
+                text = ""
+                self.spoken = false
+            }
+        }
+    }
+}
+
+private struct PermissionCardView: View {
+    let card: PermissionCard
+    @EnvironmentObject private var store: WaitingStore
+    @State private var message: String?
+
+    private var busy: Bool { store.busy.contains("perm:" + card.id) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            CardHeader(title: card.session, detail: "Permission request", createdAt: card.createdAt)
+            Text(card.tool).font(.body.weight(.semibold))
+            if !card.description.isEmpty { Text(card.description).font(.callout) }
+            if !card.inputPreview.isEmpty {
+                Text(card.inputPreview).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(8)
+            }
+            HStack {
+                Button("Allow") { Task { message = await store.verdict(card, allow: true) } }
+                    .buttonStyle(.borderedProminent)
+                Button("Deny", role: .destructive) { Task { message = await store.verdict(card, allow: false) } }
+                    .buttonStyle(.bordered)
+                if busy { ProgressView() }
+            }
+            .disabled(busy)
+            if let message { Text(message).font(.caption).foregroundStyle(.red) }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+private struct RecentRow: View {
+    let ask: Ask
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(ask.question).font(.callout).lineLimit(3)
+            Text(summary).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var summary: String {
+        var parts = [ask.sessionName.isEmpty ? ask.project : ask.sessionName]
+        if let a = ask.answer {
+            parts.append("“\(a.text)”" + (a.spoken == true ? " (spoken)" : ""))
+            parts.append("on \(a.device)" + (PhoenixTime.clock(a.at).map { " at \($0)" } ?? ""))
+        } else {
+            parts.append(ask.state + (ask.closedBy.map { " by \($0)" } ?? ""))
+            if let at = ask.closedAt, let t = PhoenixTime.clock(at) { parts.append(t) }
+        }
+        return parts.joined(separator: " · ")
+    }
+}
