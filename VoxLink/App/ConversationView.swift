@@ -246,6 +246,8 @@ private struct ResendControls: View {
                 Menu("Send to…") {
                     ForEach(others) { s in
                         Button(SessionRules.label(s, among: phone.sessions)) {
+                            // After a closed session, the next questions go to the new one too.
+                            if item.sessionID == phone.selectedID { phone.select(s) }
                             phone.retarget(item.messageID, to: s)
                             session.sendAgain(item.messageID)
                         }
@@ -269,6 +271,7 @@ private struct ResendControls: View {
 private struct Composer: View {
     @EnvironmentObject private var session: VoiceSession
     @EnvironmentObject private var phone: PhoneStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var problem: String?
 
     var body: some View {
@@ -278,7 +281,8 @@ private struct Composer: View {
             Text(status).font(.caption).foregroundStyle(problem == nil ? Color.secondary : Color.red)
                 .multilineTextAlignment(.center)
         }
-        .onChange(of: session.phase) { _, _ in problem = nil }
+        // The microphone never outlives the screen: leaving the app ends a hold as if the finger came up.
+        .onChange(of: scenePhase) { _, now in if now != .active { session.holdEnded() } }
     }
 
     private var recording: Bool { session.phase == .recording }
@@ -298,6 +302,7 @@ private struct Composer: View {
         .contentShape(Capsule())
         .onLongPressGesture(minimumDuration: .infinity, maximumDistance: 80, perform: {}) { pressing in
             if pressing {
+                // Set after the hold, so a failure that resets the phase still shows.
                 problem = session.holdBegan()
             } else {
                 session.holdEnded()
@@ -314,7 +319,13 @@ private struct Composer: View {
         case .recording: return "Recording. Silence doesn't stop it; let go when you're done."
         case .waiting: return "Waiting for the answer. A new hold asks something else."
         case .idle:
-            if phone.selected == nil && phone.sessions.filter(\.isOpen).count != 1 { return "Pick a session first." }
+            if let s = phone.selected {
+                if !s.isOpen || !phone.sessions.contains(where: { $0.id == s.id }) {
+                    return "\(s.name.isEmpty ? "That session" : s.name) has ended. Pick another."
+                }
+            } else if phone.sessions.filter(\.isOpen).count != 1 {
+                return "Pick a session first."
+            }
             return session.lastOutcome.map { "Last: \($0)" } ?? "The answer plays as soon as it comes."
         }
     }

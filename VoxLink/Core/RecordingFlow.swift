@@ -65,6 +65,10 @@ struct RecordingFlow {
             return [.stopAnswers, .startRecording]
         case (.idle, .hold(micAllowed: false)), (.waiting, .hold(micAllowed: false)):
             return [.askToOpenApp]
+        // A hold during a recording the Talk action started takes it over: letting go sends it.
+        case (.recording, .hold):
+            holding = true
+            return []
         case (.recording, .release(let heldFor)) where holding:
             if heldFor < Self.minimumHold {
                 phase = .idle

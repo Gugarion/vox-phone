@@ -31,6 +31,8 @@ final class Dictation: ObservableObject {
     /// The finger went down on `owner`'s microphone.
     func start(owner id: String) async {
         cancel()
+        // A Play again would speak into the microphone, and its end would close the audio session under this one.
+        VoiceSession.shared.stopReplay()
         generation += 1
         let mine = generation
         owner = id

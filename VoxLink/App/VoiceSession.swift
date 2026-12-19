@@ -114,6 +114,8 @@ final class VoiceSession: ObservableObject {
         stayAlive.lowerOthers = { UserDefaults.standard.object(forKey: VoiceSession.lowerGameSoundKey) as? Bool ?? true }
         stayAlive.onInterruption = { [weak self] in
             guard let self else { return }
+            // A paused replay never reports its end: stop it, so it doesn't hang and the sound goes back to others.
+            self.stopReplay()
             if self.phase == .waiting { self.answerCutOff() }
             self.handle(.interrupted, reason: "interruption")
         }
@@ -240,7 +242,8 @@ final class VoiceSession: ObservableObject {
             case .showNothingHeard:
                 note("nothing heard")
                 lastOutcome = "Nothing heard"
-                finalState = .init(phase: .nothingHeard, since: Date())
+                // A slip of the finger on Hold to talk ends the activity at once, without a "Nothing heard" card.
+                if reason != "release too soon" { finalState = .init(phase: .nothingHeard, since: Date()) }
             case .showThinking:
                 updateActivity(.thinking)
             case .playAnswers:
@@ -270,10 +273,16 @@ final class VoiceSession: ObservableObject {
         endActivity()
         finalState = nil
         staleDate = nil
-        activity = try Activity.request(
-            attributes: VoiceActivityAttributes(sessionName: store.selected?.name ?? "Vox Link"),
-            content: ActivityContent(state: .init(phase: .recording, since: Date()), staleDate: nil),
-            pushType: nil)
+        do {
+            activity = try Activity.request(
+                attributes: VoiceActivityAttributes(sessionName: store.selected?.name ?? "Vox Link"),
+                content: ActivityContent(state: .init(phase: .recording, since: Date()), staleDate: nil),
+                pushType: nil)
+        } catch {
+            // Hold to talk is in the app, on screen: it records without one (Live Activities may be off).
+            guard flow.holding else { throw error }
+            note("no Live Activity for the hold: \(error.localizedDescription)")
+        }
 
         // A press while waiting finds the playback session active with the keep-alive loop running; iOS then refuses to
         // switch it to recording from the background ('!int'). A press from rest works, so the session is first put back
@@ -362,8 +371,7 @@ final class VoiceSession: ObservableObject {
             guard !Task.isCancelled, self?.turn == mine else { return }
             self?.handle(.keepAliveExpired, reason: "keep-alive limit")
         })
-        // The Talk action's screenshot first, then the tray's; the tray empties into this message.
-        let shots = Screenshots.forMessage(intent: pendingShot, tray: store.takeTray())
+        let intent = pendingShot
         pendingShot = nil
         let finished = documents.appendingPathComponent("finished-\(UUID().uuidString).wav")
         do {
@@ -374,6 +382,9 @@ final class VoiceSession: ObservableObject {
             handle(.uploadFailed, reason: "no recording")
             return
         }
+        // The Talk action's screenshot first, then as many of the tray's as fit; the rest stay for the next message.
+        let room = Screenshots.limit - (intent == nil ? 0 : 1)
+        let shots = Screenshots.forMessage(intent: intent, tray: store.takeTray(max: room))
         let grace = BackgroundGrace(name: "upload")
         Task { @MainActor [weak self] in
             await self?.upload(recording: finished, shots: shots, turn: mine)
@@ -419,6 +430,7 @@ final class VoiceSession: ObservableObject {
     func sendAgain(_ messageID: String) {
         guard phase == .idle, let item = store.outbox.first(where: { $0.messageID == messageID }),
               !item.sessionID.isEmpty else { return }
+        stopReplay()
         pendingResend = messageID
         handle(.resend, reason: "send again")
     }
@@ -598,11 +610,15 @@ final class VoiceSession: ObservableObject {
     /// stops it. Returns a problem to show, or nil.
     func playAgain(messageID: String, n: Int) async -> String? {
         guard phase == .idle else { return "Busy with a question." }
+        guard !Dictation.shared.isActive else { return "Busy with a spoken answer." }
         stopReplay()
         let key = "\(messageID)#\(n)"
         replaying = key
         let result = await store.answerAudio(messageID: messageID, n: n)
-        guard replaying == key, phase == .idle else { return nil }
+        guard replaying == key, phase == .idle, !Dictation.shared.isActive else {
+            if replaying == key { replaying = nil }
+            return nil
+        }
         switch result {
         case .failure(let e):
             replaying = nil

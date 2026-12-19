@@ -193,6 +193,17 @@ final class RecordingFlowTests: XCTestCase {
         XCTAssertEqual(f.handle(.ended(.silence)), [.upload])
     }
 
+    func testAHoldTakesOverAPressedRecording() {
+        var f = RecordingFlow()
+        _ = f.handle(.press(micAllowed: true))
+        XCTAssertFalse(f.holding)
+        XCTAssertEqual(f.handle(.hold(micAllowed: true)), [])
+        XCTAssertTrue(f.holding)
+        XCTAssertEqual(f.handle(.ended(.silence)), [])
+        XCTAssertEqual(f.handle(.release(heldFor: 3)), [.upload])
+        XCTAssertEqual(f.phase, .waiting)
+    }
+
     func testUnlistedEventsDoNothing() {
         let all: [FlowEvent] = [
             .press(micAllowed: true), .press(micAllowed: false), .ended(.silence), .ended(.nothingHeard),

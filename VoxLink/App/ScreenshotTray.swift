@@ -66,7 +66,8 @@ struct ScreenshotTray: View {
         message = nil
         var shots: [Data] = []
         for item in items {
-            guard let data = try? await item.loadTransferable(type: Data.self), let jpeg = Self.jpeg(data) else {
+            guard let data = try? await item.loadTransferable(type: Data.self),
+                  let jpeg = await Task.detached(priority: .userInitiated, operation: { Self.jpeg(data) }).value else {
                 message = "A picture couldn't be read."
                 continue
             }
@@ -77,7 +78,7 @@ struct ScreenshotTray: View {
     }
 
     /// The longest side is kept to 2,560 points; a phone screenshot is smaller and stays as it is.
-    static func jpeg(_ data: Data) -> Data? {
+    nonisolated static func jpeg(_ data: Data) -> Data? {
         guard let image = UIImage(data: data) else { return nil }
         let longest = max(image.size.width, image.size.height)
         let limit: CGFloat = 2560

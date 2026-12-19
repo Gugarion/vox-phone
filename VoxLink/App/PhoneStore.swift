@@ -322,7 +322,13 @@ final class PhoneStore: ObservableObject {
                 try? FileManager.default.removeItem(at: dir)
                 return nil
             }
-            return try? JSONDecoder().decode(PendingMessage.self, from: data)
+            guard var item = try? JSONDecoder().decode(PendingMessage.self, from: data) else { return nil }
+            // "Sending" when the app stopped: that send was cut off, so it can go again or be deleted.
+            if item.status == .ready {
+                item.status = .sendAgain
+                item.lastError = "The send was cut off."
+            }
+            return item
         }.sorted { $0.createdAt < $1.createdAt }
     }
 
@@ -352,12 +358,12 @@ final class PhoneStore: ObservableObject {
         try? FileManager.default.removeItem(at: trayFolder.appendingPathComponent(shot.fileName))
     }
 
-    /// The tray's screenshots, for the message being sent; the tray is empty afterwards.
-    func takeTray() -> [Data] {
-        let shots = tray.map(\.data)
-        for shot in tray { try? FileManager.default.removeItem(at: trayFolder.appendingPathComponent(shot.fileName)) }
-        tray = []
-        return shots
+    /// The tray's first `max` screenshots, for the message being sent; they leave the tray, the rest stay.
+    func takeTray(max: Int = Screenshots.limit) -> [Data] {
+        let taken = Array(tray.prefix(Swift.max(0, max)))
+        for shot in taken { try? FileManager.default.removeItem(at: trayFolder.appendingPathComponent(shot.fileName)) }
+        tray.removeFirst(taken.count)
+        return taken.map(\.data)
     }
 
     private func loadTray() -> [TrayShot] {
