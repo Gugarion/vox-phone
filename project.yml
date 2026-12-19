@@ -65,6 +65,7 @@ targets:
     platform: iOS
     sources:
       - path: VoxLinkWidget
+      - path: VoxLink/Shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID}.widget
