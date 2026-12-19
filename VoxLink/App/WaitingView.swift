@@ -208,7 +208,7 @@ private struct AskCardView: View {
     }
 }
 
-private struct PermissionCardView: View {
+struct PermissionCardView: View {
     let card: PermissionCard
     @EnvironmentObject private var store: WaitingStore
     @State private var message: String?

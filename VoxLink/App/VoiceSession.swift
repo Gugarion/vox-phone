@@ -150,6 +150,43 @@ final class VoiceSession: ObservableObject {
         try apply(actions)
     }
 
+    /// Hold to talk, in the app: the finger went down. The recording runs until `holdEnded`; silence doesn't end it.
+    /// Returns a problem to show, or nil. Synchronous, so a quick release can't overtake it.
+    func holdBegan() -> String? {
+        switch AVAudioApplication.shared.recordPermission {
+        case .undetermined:
+            // The first hold asks; this hold records nothing.
+            Task { _ = await AVAudioApplication.requestRecordPermission() }
+            return "Allow the microphone, then hold to talk again."
+        case .denied:
+            return "Allow the microphone for Vox Link in Settings."
+        default:
+            break
+        }
+        note("hold")
+        reason = "release"
+        if Dictation.shared.isActive {
+            note("hold: spoken answer cancelled")
+            Dictation.shared.cancel()
+        }
+        let actions = flow.handle(.hold(micAllowed: true))
+        if actions.contains(.startRecording) { pendingShot = nil }
+        do {
+            try apply(actions)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// The finger came up (or the press was cancelled: the list scrolled, the app left the screen).
+    func holdEnded() {
+        guard flow.holding, phase == .recording else { return }
+        let held = Date().timeIntervalSince(recordingStarted)
+        note(String(format: "release after %.1f s", held))
+        handle(.release(heldFor: held), reason: held < RecordingFlow.minimumHold ? "release too soon" : "release")
+    }
+
     func cancel() {
         note("cancel")
         handle(.cancel, reason: "cancel")
@@ -226,6 +263,7 @@ final class VoiceSession: ObservableObject {
     // MARK: Recording
 
     private func startRecording() throws {
+        stopReplay()
         turn += 1
         failureReason = nil
         // The Live Activity comes first: iOS stops a background recording that has none.
@@ -256,7 +294,10 @@ final class VoiceSession: ObservableObject {
         recorder = r
         stayAlive.start()
 
-        detector = SilenceDetector(speechLevel: speechLevel)
+        // A held recording ends only by the release or the time limit.
+        detector = flow.holding
+            ? SilenceDetector(speechLevel: speechLevel, quietSeconds: .infinity, noSpeechSeconds: .infinity)
+            : SilenceDetector(speechLevel: speechLevel)
         loudest = -160
         quietest = 0
         recordingStarted = Date()
@@ -267,7 +308,7 @@ final class VoiceSession: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         meterTimer = timer
-        note("recording started (speech level \(Int(speechLevel)) dB)")
+        note("recording started (\(flow.holding ? "held" : "speech level \(Int(speechLevel)) dB"))")
     }
 
     private func meter() {
@@ -321,7 +362,8 @@ final class VoiceSession: ObservableObject {
             guard !Task.isCancelled, self?.turn == mine else { return }
             self?.handle(.keepAliveExpired, reason: "keep-alive limit")
         })
-        let shots = pendingShot.map { [$0] } ?? []
+        // The Talk action's screenshot first, then the tray's; the tray empties into this message.
+        let shots = Screenshots.forMessage(intent: pendingShot, tray: store.takeTray())
         pendingShot = nil
         let finished = documents.appendingPathComponent("finished-\(UUID().uuidString).wav")
         do {
@@ -543,6 +585,62 @@ final class VoiceSession: ObservableObject {
             note("answer \(n) unplayable: \(error.localizedDescription)")
             answerEnded(n, messageID: messageID, heard: false)
         }
+    }
+
+    // MARK: Play again
+
+    /// The answer being played again from the conversation ("<message id>#<n>"), or being fetched for that.
+    @Published private(set) var replaying: String?
+    private var replayPlayer: AVAudioPlayer?
+    private var replayDelegate: AnswerPlayerDelegate?
+
+    /// Play again, from the conversation: the PC speaks the answer once more. Only at rest; a press or a hold
+    /// stops it. Returns a problem to show, or nil.
+    func playAgain(messageID: String, n: Int) async -> String? {
+        guard phase == .idle else { return "Busy with a question." }
+        stopReplay()
+        let key = "\(messageID)#\(n)"
+        replaying = key
+        let result = await store.answerAudio(messageID: messageID, n: n)
+        guard replaying == key, phase == .idle else { return nil }
+        switch result {
+        case .failure(let e):
+            replaying = nil
+            note("play again \(n) failed: \(e.short)")
+            return e.localizedDescription
+        case .success(let data):
+            do {
+                let p = try AVAudioPlayer(data: data)
+                stayAlive.beginAnswer()
+                let delegate = AnswerPlayerDelegate { [weak self, weak p] finished in
+                    guard let self, let p, self.replayPlayer === p else { return }
+                    self.stopReplay()
+                    if finished { Task { await self.store.markHeard(messageID: messageID, n: n) } }
+                }
+                p.delegate = delegate
+                replayDelegate = delegate
+                replayPlayer = p
+                guard p.play() else {
+                    stopReplay()
+                    return "The answer wouldn't play."
+                }
+                note(String(format: "play again %d, %.1f s", n, p.duration))
+                return nil
+            } catch {
+                stopReplay()
+                return "The answer couldn't be played."
+            }
+        }
+    }
+
+    func stopReplay() {
+        replaying = nil
+        replayDelegate = nil
+        guard let p = replayPlayer else { return }
+        replayPlayer = nil
+        p.stop()
+        // At rest nothing else uses the audio session: hand the sound back to other apps.
+        if phase == .idle { stayAlive.stop() }
     }
 
     /// A call began while an answer played: iOS paused it. The answer goes back to the front of the queue, unheard,

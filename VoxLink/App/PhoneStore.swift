@@ -1,6 +1,24 @@
 import Foundation
 import SwiftUI
 
+/// A screenshot in the tray. The file name starts with the time it was added, so the tray keeps its order.
+struct TrayShot: Identifiable, Equatable {
+    let fileName: String
+    let data: Data
+    var id: String { fileName }
+
+    init(data: Data, at now: Date = Date()) {
+        fileName = String(format: "%013.0f-", now.timeIntervalSince1970 * 1000) + UUID().uuidString + "."
+            + ImageKind(data).ext
+        self.data = data
+    }
+
+    init(fileName: String, data: Data) {
+        self.fileName = fileName
+        self.data = data
+    }
+}
+
 /// The phone's side of talking to sessions: the session list and the one picked, the outbox of recordings on
 /// their way, and the conversations read from the router. Conversations and answer audio stay in memory only;
 /// recordings and screenshots stay on disk (excluded from backup) only until the PC can't ask for them again.
@@ -16,15 +34,20 @@ final class PhoneStore: ObservableObject {
     /// The picked session; the Talk action sends there. Kept across launches.
     @Published private(set) var selectedID: String?
 
-    /// Every conversation read lands here, so answers and failures arrive in one place (step 8's notifications
-    /// hook in here too).
-    var onConversation: [(Conversation) -> Void] = []
+    /// Screenshots picked in the app, waiting to go with the next message (whatever starts it). On disk, so they
+    /// survive the app being stopped; at most `Screenshots.limit`.
+    @Published private(set) var tray: [TrayShot] = []
+
+    /// The one place where answers and failures arrive: every conversation read is compared with the one before, and
+    /// what is new is handed here (step 8's notifications start from this).
+    var onArrival: [(Arrival, Conversation) -> Void] = []
     var log: (String) -> Void = { _ in }
 
     private var sessionsRev: String?
     /// No disk cache: questions and answers stay off the phone's storage.
     private let http = URLSession(configuration: .ephemeral)
     private let folder: URL
+    private let trayFolder: URL
     private let defaults = UserDefaults.standard
     private static let selectedKey = "phone.selected.id", selectedNameKey = "phone.selected.name",
                        selectedNamedKey = "phone.selected.named"
@@ -32,13 +55,17 @@ final class PhoneStore: ObservableObject {
     private init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         folder = support.appendingPathComponent("outbox", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        var f = folder
-        try? f.setResourceValues(values)
+        trayFolder = support.appendingPathComponent("tray", isDirectory: true)
+        for dir in [folder, trayFolder] {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            var d = dir
+            try? d.setResourceValues(values)
+        }
         selectedID = defaults.string(forKey: Self.selectedKey)
         outbox = loadOutbox()
+        tray = loadTray()
     }
 
     private var api: PhoneAPI? {
@@ -84,10 +111,11 @@ final class PhoneStore: ObservableObject {
             sessions = list.sessions
             problem = nil
             // The picked session was relaunched under its name: follow it.
-            if let id = selectedID, !list.sessions.contains(where: { $0.id == id }),
-               defaults.bool(forKey: Self.selectedNamedKey), let name = defaults.string(forKey: Self.selectedNameKey) {
-                let same = list.sessions.filter { $0.isOpen && $0.named && $0.name == name }
-                if same.count == 1 { select(same[0]) }
+            if let id = selectedID,
+               let next = SessionRules.follow(selectedID: id, name: defaults.string(forKey: Self.selectedNameKey) ?? "",
+                                              named: defaults.bool(forKey: Self.selectedNamedKey), in: list.sessions) {
+                log("pick follows a relaunch to \(next.id.prefix(8))")
+                select(next)
             }
         case .failure(let e):
             problem = e.localizedDescription
@@ -118,12 +146,29 @@ final class PhoneStore: ObservableObject {
         return result
     }
 
+    /// Keeps one conversation current with held reads while the screen shows it, until the task is cancelled.
+    func followConversation(_ sessionID: String) async {
+        await readConversation(sessionID)
+        while !Task.isCancelled {
+            let before = conversations[sessionID]?.rev
+            let result = await readConversation(sessionID, wait: PhoneAPI.holdSeconds)
+            var failed = false
+            if case .failure = result { failed = true }
+            if failed || conversations[sessionID]?.rev == before {
+                try? await Task.sleep(for: .seconds(failed ? 5 : 1))
+            }
+        }
+    }
+
     private func arrived(_ c: Conversation, for sessionID: String) {
-        let changed = conversations[sessionID] != c
+        let old = conversations[sessionID]
+        guard old != c else { return }
         conversations[sessionID] = c
-        guard changed else { return }
         for message in c.messages { settleOutbox(message) }
-        onConversation.forEach { $0(c) }
+        for arrival in Arrival.between(old, c) {
+            if case .failed(let id, let failure) = arrival { log("failed \(id.prefix(8)): \(failure)") }
+            onArrival.forEach { $0(arrival, c) }
+        }
     }
 
     /// Looks up every recording that went up but hasn't been seen settled: once per session, without holding.
@@ -279,6 +324,48 @@ final class PhoneStore: ObservableObject {
             }
             return try? JSONDecoder().decode(PendingMessage.self, from: data)
         }.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    // MARK: Screenshot tray
+
+    /// Adds screenshots (already PNG or JPEG) to the tray, up to the limit. Returns how many didn't fit.
+    @discardableResult
+    func addToTray(_ shots: [Data]) -> Int {
+        var left = 0
+        for data in shots {
+            guard tray.count < Screenshots.limit else { left += 1; continue }
+            let shot = TrayShot(data: data)
+            do {
+                try data.write(to: trayFolder.appendingPathComponent(shot.fileName), options: .atomic)
+                tray.append(shot)
+            } catch {
+                log("tray: couldn't keep a screenshot: \(error.localizedDescription)")
+            }
+        }
+        log("tray: \(tray.count) screenshot(s)")
+        return left
+    }
+
+    func removeFromTray(_ id: String) {
+        guard let shot = tray.first(where: { $0.id == id }) else { return }
+        tray.removeAll { $0.id == id }
+        try? FileManager.default.removeItem(at: trayFolder.appendingPathComponent(shot.fileName))
+    }
+
+    /// The tray's screenshots, for the message being sent; the tray is empty afterwards.
+    func takeTray() -> [Data] {
+        let shots = tray.map(\.data)
+        for shot in tray { try? FileManager.default.removeItem(at: trayFolder.appendingPathComponent(shot.fileName)) }
+        tray = []
+        return shots
+    }
+
+    private func loadTray() -> [TrayShot] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: trayFolder, includingPropertiesForKeys: nil)) ?? []
+        return files.map(\.lastPathComponent).sorted().compactMap { name in
+            guard let data = try? Data(contentsOf: trayFolder.appendingPathComponent(name)) else { return nil }
+            return TrayShot(fileName: name, data: data)
+        }
     }
 
     // MARK: Calls

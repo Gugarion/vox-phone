@@ -128,6 +128,69 @@ final class RecordingFlowTests: XCTestCase {
     func testLimits() {
         XCTAssertEqual(RecordingFlow.stillWaitingAfter, 180)
         XCTAssertEqual(RecordingFlow.keepAliveLimit, 900)
+        XCTAssertEqual(RecordingFlow.minimumHold, 0.6)
+    }
+
+    // MARK: Hold to talk
+
+    private func held() -> RecordingFlow {
+        var f = RecordingFlow()
+        XCTAssertEqual(f.handle(.hold(micAllowed: true)), [.startRecording])
+        XCTAssertEqual(f.phase, .recording)
+        XCTAssertTrue(f.holding)
+        return f
+    }
+
+    func testHoldAndReleaseSends() {
+        var f = held()
+        XCTAssertEqual(f.handle(.release(heldFor: 3)), [.upload])
+        XCTAssertEqual(f.phase, .waiting)
+        XCTAssertFalse(f.holding)
+    }
+
+    func testAShortHoldIsNothingHeard() {
+        var f = held()
+        XCTAssertEqual(f.handle(.release(heldFor: 0.3)), [.discard, .showNothingHeard, .finish])
+        XCTAssertEqual(f.phase, .idle)
+        XCTAssertFalse(f.holding)
+    }
+
+    func testSilenceDoesNotEndAHold() {
+        var f = held()
+        XCTAssertEqual(f.handle(.ended(.silence)), [])
+        XCTAssertEqual(f.handle(.ended(.nothingHeard)), [])
+        XCTAssertEqual(f.phase, .recording)
+        XCTAssertEqual(f.handle(.release(heldFor: 5)), [.upload])
+    }
+
+    func testTheTimeLimitEndsAHold() {
+        var f = held()
+        XCTAssertEqual(f.handle(.ended(.timeLimit)), [.upload])
+        XCTAssertFalse(f.holding)
+        // The finger comes up later: nothing more happens.
+        XCTAssertEqual(f.handle(.release(heldFor: 121)), [])
+        XCTAssertEqual(f.phase, .waiting)
+    }
+
+    func testHoldWhileWaitingWinsOverAnAnswer() {
+        var f = flow(in: .waiting)
+        XCTAssertEqual(f.handle(.hold(micAllowed: true)), [.stopAnswers, .startRecording])
+        XCTAssertTrue(f.holding)
+    }
+
+    func testHoldWithoutMic() {
+        check(.idle, .hold(micAllowed: false), [.askToOpenApp], .idle)
+        check(.waiting, .hold(micAllowed: false), [.askToOpenApp], .waiting)
+    }
+
+    func testAPressAfterAHoldStartsAnOrdinaryRecording() {
+        var f = held()
+        _ = f.handle(.release(heldFor: 2))
+        _ = f.handle(.press(micAllowed: true))
+        XCTAssertEqual(f.phase, .recording)
+        XCTAssertFalse(f.holding)
+        // Silence ends it as usual.
+        XCTAssertEqual(f.handle(.ended(.silence)), [.upload])
     }
 
     func testUnlistedEventsDoNothing() {
@@ -135,13 +198,17 @@ final class RecordingFlowTests: XCTestCase {
             .press(micAllowed: true), .press(micAllowed: false), .ended(.silence), .ended(.nothingHeard),
             .ended(.timeLimit), .cancel, .interrupted, .uploaded, .uploadFailed, .answerArrived, .stillWaiting,
             .settled(failed: false), .settled(failed: true), .keepAliveExpired, .resend,
+            .hold(micAllowed: true), .hold(micAllowed: false), .release(heldFor: 2),
         ]
         let listed: [FlowPhase: [FlowEvent]] = [
-            .idle: [.press(micAllowed: true), .press(micAllowed: false), .resend],
+            .idle: [.press(micAllowed: true), .press(micAllowed: false), .resend, .hold(micAllowed: true),
+                    .hold(micAllowed: false)],
+            // A release ends only a held recording; this one was started by a press.
             .recording: [.press(micAllowed: true), .press(micAllowed: false), .ended(.silence),
                          .ended(.nothingHeard), .ended(.timeLimit), .cancel, .interrupted],
             .waiting: [.press(micAllowed: true), .press(micAllowed: false), .uploaded, .uploadFailed, .answerArrived,
-                       .stillWaiting, .settled(failed: false), .settled(failed: true), .cancel, .keepAliveExpired],
+                       .stillWaiting, .settled(failed: false), .settled(failed: true), .cancel, .keepAliveExpired,
+                       .hold(micAllowed: true), .hold(micAllowed: false)],
         ]
         for phase in [FlowPhase.idle, .recording, .waiting] {
             for event in all where !listed[phase]!.contains(event) {

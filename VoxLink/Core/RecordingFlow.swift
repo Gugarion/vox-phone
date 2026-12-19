@@ -17,6 +17,10 @@ enum FlowEvent: Equatable {
     case keepAliveExpired
     /// Send again, from the app: a recording kept in the outbox goes up once more with its own message ID.
     case resend
+    /// Hold to talk, in the app: the finger went down. The recording runs until it comes up; silence doesn't end it.
+    case hold(micAllowed: Bool)
+    /// The finger came up after holding this long.
+    case release(heldFor: TimeInterval)
 }
 
 enum FlowAction: Equatable {
@@ -36,15 +40,42 @@ struct RecordingFlow {
     static let stillWaitingAfter: TimeInterval = 3 * 60
     /// The app stops keeping itself running this long after a recording ended.
     static let keepAliveLimit: TimeInterval = 15 * 60
+    /// A hold shorter than this is a slip of the finger: nothing heard, nothing sent.
+    static let minimumHold: TimeInterval = 0.6
 
     private(set) var phase: FlowPhase = .idle
+    /// The recording was started by Hold to talk: only the release, the time limit or a press ends it.
+    private(set) var holding = false
     private var endedByItselfAt: Date?
 
     mutating func handle(_ event: FlowEvent, at now: Date = Date()) -> [FlowAction] {
         if case .press = event, let ended = endedByItselfAt, now.timeIntervalSince(ended) < Self.pressGrace {
             return []
         }
+        defer { if phase != .recording { holding = false } }
         switch (phase, event) {
+        // Hold to talk.
+        case (.idle, .hold(micAllowed: true)):
+            phase = .recording
+            holding = true
+            return [.startRecording]
+        case (.waiting, .hold(micAllowed: true)):
+            phase = .recording
+            holding = true
+            return [.stopAnswers, .startRecording]
+        case (.idle, .hold(micAllowed: false)), (.waiting, .hold(micAllowed: false)):
+            return [.askToOpenApp]
+        case (.recording, .release(let heldFor)) where holding:
+            if heldFor < Self.minimumHold {
+                phase = .idle
+                return [.discard, .showNothingHeard, .finish]
+            }
+            phase = .waiting
+            return [.upload]
+        // Silence doesn't end a held recording.
+        case (.recording, .ended(.silence)) where holding, (.recording, .ended(.nothingHeard)) where holding:
+            return []
+
         case (.idle, .press(micAllowed: true)):
             phase = .recording
             return [.startRecording]

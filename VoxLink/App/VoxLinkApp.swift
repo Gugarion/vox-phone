@@ -24,11 +24,14 @@ private struct RootView: View {
 
     var body: some View {
         TabView {
+            ConversationView()
+                .tabItem { Label("Talk", systemImage: "waveform") }
+                .badge(phone.sessions.reduce(0) { $0 + $1.unheard })
             WaitingView()
                 .tabItem { Label("Waiting", systemImage: "questionmark.bubble") }
                 .badge(store.waiting.count)
-            TestView()
-                .tabItem { Label("Talk", systemImage: "waveform") }
+            SettingsView()
+                .tabItem { Label("Settings", systemImage: "gearshape") }
         }
         // Each time the app comes to the front: recordings the PC no longer needs leave the phone.
         .task(id: scenePhase == .active && store.pairing != nil) {

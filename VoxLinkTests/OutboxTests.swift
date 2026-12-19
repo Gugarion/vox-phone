@@ -99,6 +99,33 @@ final class OutboxTests: XCTestCase {
         XCTAssertEqual(item.status, .sent)
     }
 
+    /// A6: a 409, then the same recording goes to the session picked from the list, with the same message ID.
+    func testResendToAnotherSessionAfter409() {
+        var item = PendingMessage(messageID: "m1", session: valheim, screenshots: 1)
+        item.record(.failure(.sessionClosed))
+        XCTAssertEqual(item.status, .chooseSession)
+        item.retarget(to: gta)
+        item.record(.success(reply(#"{"message_id": "m1", "session_id": "s-2", "state": "received"}"#)))
+        XCTAssertEqual(item.messageID, "m1")
+        XCTAssertEqual(item.sessionID, "s-2")
+        XCTAssertEqual(item.sessionName, "gta")
+        XCTAssertEqual(item.status, .sent)
+        XCTAssertEqual(item.attempts, 2)
+    }
+
+    /// A6: once the message reached a session, no failure brings Send again back, and the files can go.
+    func testNoResendAfterDelivery() {
+        var item = PendingMessage(messageID: "m1", session: valheim, screenshots: 0)
+        item.record(.success(reply(#"{"message_id": "m1", "state": "received"}"#)))
+        for failure in ["recognition_failed", "session_closed", "router_restarted", "interrupted", "no_answer"] {
+            let m = reply(#"{"message_id": "m1", "state": "failed", "failure": "\#(failure)", "delivered_at": "t"}"#)
+            XCTAssertFalse(item.note(m), failure)
+            XCTAssertFalse(item.offersSendAgain, failure)
+            XCTAssertFalse(PendingMessage.filesStillNeeded(for: m), failure)
+            XCTAssertEqual(MessageRules.failure(m, pending: item)?.action, .askAgain, failure)
+        }
+    }
+
     func testAKeyProblemCanGoAgainAfterPairing() {
         var item = PendingMessage(messageID: "m1", session: valheim, screenshots: 0)
         item.record(.failure(.unauthorized))
